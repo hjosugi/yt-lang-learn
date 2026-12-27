@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>字幕の一覧と表示設定</title>
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="panel.css">
+<header>
+  <h1 id="title">YouTube の動画を開いてください</h1>
+  <p id="status" class="note" role="status"></p>
+  <div role="tablist" aria-label="表示する内容">
+    <button role="tab" id="tab-lines" aria-controls="lines" aria-selected="true">字幕</button>
+    <button role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1">表示設定</button>
+  </div>
+  <div id="tools">
+    <input type="search" id="query" placeholder="字幕を検索" aria-label="字幕を検索">
+    <label class="check"><input type="checkbox" id="follow" checked> 再生に合わせて動かす</label>
+  </div>
+</header>
+<main>
+  <section id="lines" role="tabpanel" aria-labelledby="tab-lines">
+    <ol id="list"></ol>
+  </section>
+  <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <form id="form">
+      <h2>動画の上の字幕</h2>
+      <label>表示する言語
+        <select name="show">
+          <option value="both">原文と訳</option>
+          <option value="source">原文だけ</option>
+          <option value="target">訳だけ</option>
+        </select>
+      </label>
+      <label>上に置く言語
+        <select name="order">
+          <option value="source">原文</option>
+          <option value="target">訳</option>
+        </select>
+      </label>
+      <label>1つの字幕の長さ
+        <select name="length">
+          <option value="short">短い (作成したときの区切りのまま)</option>
+          <option value="standard">標準 (7秒まで)</option>
+          <option value="long">長い (15秒まで)</option>
+        </select>
+      </label>
+      <label>同時に出す数
+        <select name="count">
+          <option value="1">今の字幕だけ</option>
+          <option value="2">1つ前も残す</option>
+          <option value="3">2つ前まで残す</option>
+        </select>
+      </label>
+      <label>話し終わってから残す時間 <output name="linger-value"></output>
+        <input type="range" name="linger" min="0" max="8" step="0.5">
+      </label>
+      <label>文字の大きさ <output name="size-value"></output>
+        <input type="range" name="size" min="60" max="200" step="10">
+      </label>
+      <label>下からの位置 <output name="bottom-value"></output>
+        <input type="range" name="bottom" min="2" max="75" step="1">
+      </label>
+      <label class="check"><input type="checkbox" name="hideTarget"> 訳は一時停止かポインターを重ねたときだけ出す</label>
+    </form>
+    <h2>キー操作</h2>
+    <dl>
+      <dt>Alt + ,</dt><dd>今の字幕の頭に戻る。続けて押すと1つ前へ</dd>
+      <dt>Alt + .</dt><dd>次の字幕へ</dd>
+      <dt>Alt + Shift + P</dt><dd>今の字幕をフレーズに保存</dd>
+      <dt>Alt + Shift + S</dt><dd>字幕の表示を切り替え</dd>
+    </dl>
+    <p class="note">言語、AI、音声認識の設定は <a href="http://127.0.0.1:4820/#settings" target="_blank">履歴と復習のページ</a> にあります。</p>
+  </section>
+</main>
+<script src="shared.js"></script>
+<script src="panel.js"></script>
+</html>

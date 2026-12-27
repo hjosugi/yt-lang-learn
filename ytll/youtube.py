@@ -1,0 +1,241 @@
+"""Everything that comes from YouTube, through yt-dlp and the options youtube-tools uses."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from ytcli.download.client import base_options, ensure_ca_bundle
+from ytcli.subtitles.languages import best_match
+
+from .text import Unit, base_lang, lines_to_units, parse_json3, to_units
+
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+ID_IN_URL = re.compile(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})")
+
+
+class YouTubeError(RuntimeError):
+    pass
+
+
+def video_id_of(value: str) -> str:
+    if VIDEO_ID.fullmatch(value):
+        return value
+    found = ID_IN_URL.search(value)
+    if not found:
+        raise YouTubeError(f"YouTube の動画 URL ではありません: {value}")
+    return found[1]
+
+
+def watch_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _quiet(_message: str) -> None:
+    pass
+
+
+class Look:
+    """One look-up of a video. Subtitles are fetched through the same yt-dlp session."""
+
+    def __init__(self, video_id: str) -> None:
+        import yt_dlp
+
+        ensure_ca_bundle()
+        self.id = video_id
+        self._ydl = yt_dlp.YoutubeDL(base_options(_quiet) | {"skip_download": True})
+        try:
+            self.info = self._ydl.extract_info(watch_url(video_id), download=False, process=False)
+        except Exception as error:  # yt-dlp raises many shapes of DownloadError
+            raise YouTubeError(f"動画の情報を読めません: {error}") from error
+        self.manual = {k: v for k, v in (self.info.get("subtitles") or {}).items() if k != "live_chat"}
+        self.auto = self.info.get("automatic_captions") or {}
+        self.live = self.info.get("live_status") or ""
+        self.has_chat = "live_chat" in (self.info.get("subtitles") or {})
+        self.lang = base_lang(self.info.get("language")) or self._guess_lang()
+
+    def _guess_lang(self) -> str:
+        """The spoken language: YouTube marks its own recognition of it with '-orig'."""
+        spoken = [base_lang(code) for code in self.auto if code.endswith("-orig")]
+        if len(set(spoken)) == 1:
+            return spoken[0]
+        if len(self.manual) == 1:
+            return base_lang(next(iter(self.manual)))
+        return ""
+
+    def spoken_track(self) -> tuple[str, list[Unit]] | None:
+        """Subtitles in the spoken language: human-made first, then YouTube's recognition."""
+        if not self.lang:
+            return None
+        code = best_match(self.lang, sorted(self.manual))
+        if code:
+            return f"manual:{code}", self._units(self.manual[code], code)
+        code = best_match(f"{self.lang}-orig", sorted(self.auto)) or best_match(
+            self.lang, sorted(c for c in self.auto if c.endswith("-orig"))
+        )
+        if not code and self.lang in self.auto and not any(c.endswith("-orig") for c in self.auto):
+            code = self.lang
+        if code:
+            return f"auto:{code}", self._units(self.auto[code], code)
+        return None
+
+    def human_track(self, lang: str) -> tuple[str, list[Unit]] | None:
+        """A human-made translation, when the uploader provides one."""
+        code = best_match(lang, sorted(self.manual))
+        return (f"manual:{code}", self._units(self.manual[code], code)) if code else None
+
+    def _units(self, formats: list[dict], lang: str) -> list[Unit]:
+        url = next((f["url"] for f in formats if f.get("ext") == "json3" and f.get("url")), None)
+        if not url:
+            raise YouTubeError("字幕の取得先がありません")
+        try:
+            with self._ydl.urlopen(url) as response:
+                data = json.loads(response.read())
+        except Exception as error:
+            raise YouTubeError(f"字幕を取得できません: {error}") from error
+        words, word_level = parse_json3(data)
+        return to_units(words, lang) if word_level else lines_to_units(words)
+
+
+def download_audio(video_id: str, folder: Path, progress=None) -> Path:
+    """The smallest audio stream; speech recognition only needs 16 kHz mono."""
+    import yt_dlp
+
+    ensure_ca_bundle()
+    folder.mkdir(parents=True, exist_ok=True)
+    done = next((p for p in folder.glob(f"{video_id}.*") if p.suffix != ".part"), None)
+    if done:
+        return done
+
+    def hook(event: dict) -> None:
+        total = event.get("total_bytes") or event.get("total_bytes_estimate")
+        if progress and total and event.get("downloaded_bytes"):
+            progress(event["downloaded_bytes"] / total)
+
+    options = base_options(_quiet) | {
+        "format": "worstaudio[abr>=40]/worstaudio/worst",
+        "outtmpl": str(folder / "%(id)s.%(ext)s"),
+        "progress_hooks": [hook],
+        "retries": 3,
+        "fragment_retries": 3,
+        "updatetime": False,
+    }
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            ydl.download([watch_url(video_id)])
+    except Exception as error:
+        raise YouTubeError(f"音声を取得できません: {error}") from error
+    done = next((p for p in folder.glob(f"{video_id}.*") if p.suffix != ".part"), None)
+    if not done:
+        raise YouTubeError("音声ファイルができませんでした")
+    return done
+
+
+def fetch_comments(video_id: str, folder: Path, live_chat: bool, limit: int = 300) -> list[dict]:
+    """Comments as [{at: ms or None, text, likes}]. Archives of streams keep their live chat."""
+    import yt_dlp
+
+    ensure_ca_bundle()
+    folder.mkdir(parents=True, exist_ok=True)
+    if live_chat:
+        options = base_options(_quiet) | {
+            "skip_download": True,
+            "writesubtitles": True,
+            "subtitleslangs": ["live_chat"],
+            "outtmpl": str(folder / "%(id)s.%(ext)s"),
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            ydl.download([watch_url(video_id)])
+        path = folder / f"{video_id}.live_chat.json"
+        return parse_live_chat(path) if path.exists() else []
+    options = base_options(_quiet) | {
+        "skip_download": True,
+        "getcomments": True,
+        "extractor_args": {"youtube": {"max_comments": [str(limit), "all", "0"], "comment_sort": ["top"]}},
+    }
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(watch_url(video_id), download=False)
+    return [
+        {
+            "at": time_in_text(c.get("text") or ""),
+            "text": c.get("text") or "",
+            "likes": c.get("like_count") or 0,
+        }
+        for c in info.get("comments") or []
+        if c.get("parent", "root") == "root"
+    ]
+
+
+TIME_IN_TEXT = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?![\d:])")
+
+
+def time_in_text(text: str) -> int | None:
+    found = TIME_IN_TEXT.search(text)
+    if not found:
+        return None
+    hours, minutes, seconds = (int(part or 0) for part in found.groups())
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000
+
+
+def parse_live_chat(path: Path) -> list[dict]:
+    comments = []
+    with path.open(encoding="utf-8") as handle:
+        for raw in handle:
+            try:
+                action = json.loads(raw)["replayChatItemAction"]
+                item = action["actions"][0]["addChatItemAction"]["item"]["liveChatTextMessageRenderer"]
+                runs = item["message"]["runs"]
+                at = int(action["videoOffsetTimeMsec"])
+            except (KeyError, IndexError, ValueError, TypeError):
+                continue
+            text = "".join(run.get("text") or _emoji(run) for run in runs).strip()
+            if text and at >= 0:
+                comments.append({"at": at, "text": text, "likes": 0})
+    return comments
+
+
+def _emoji(run: dict) -> str:
+    """Standard emoji are kept; channel stamps are pictures and have no character."""
+    code = (run.get("emoji") or {}).get("emojiId") or ""
+    return code if len(code) <= 8 and not code.isascii() else ""
+
+
+def download_video(video_id: str, folder: Path, quality: str, section=None, progress=None) -> Path:
+    """An MP4, or an exact part of one when `section` is (start_ms, end_ms)."""
+    import yt_dlp
+    from yt_dlp.utils import download_range_func
+    from ytcli.download.formats import build_format_sort, build_video_format
+
+    ensure_ca_bundle()
+
+    def hook(event: dict) -> None:
+        total = event.get("total_bytes") or event.get("total_bytes_estimate")
+        if progress and total and event.get("downloaded_bytes"):
+            progress(event["downloaded_bytes"] / total)
+
+    options = base_options(_quiet) | {
+        "format": build_video_format(quality, "mp4"),
+        "format_sort": build_format_sort(quality, "mp4"),
+        "merge_output_format": "mp4",
+        "outtmpl": str(folder / "video.%(ext)s"),
+        "progress_hooks": [hook],
+        "retries": 3,
+        "fragment_retries": 3,
+    }
+    if section:
+        start, end = (ms / 1000 for ms in section)
+        # Without the re-encode a cut starts at the previous keyframe and subtitles drift.
+        options |= {
+            "download_ranges": download_range_func(None, [(start, end)]),
+            "force_keyframes_at_cuts": True,
+        }
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            ydl.download([watch_url(video_id)])
+    except Exception as error:
+        raise YouTubeError(f"動画を取得できません: {error}") from error
+    found = next((p for p in folder.glob("video.*") if p.suffix != ".part"), None)
+    if not found:
+        raise YouTubeError("動画ファイルができませんでした")
+    return found

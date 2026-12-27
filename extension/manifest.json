@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "yt-lang-learn",
+  "version": "0.1.0",
+  "description": "YouTube に2言語の字幕を表示し、見た動画とフレーズをこの PC に残します。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5BlWiwVvg7H0diKSPryX0bUrlWRyRLz/aWNOZtYz2v0lzFwt8ouV5kwb+go8RyZzZ25PK8H8u7tQ5716XxOUvcEpKNVUhUiyst5LXDVhHJhhQLsOwhYLUX0LSI41CJ2ixt7bEvEtccMl5DHxPZngmAlfDCoNvPmV/URk75Xa5ESS9OmcK+JMBQpqdBqXe5XmovSDzF7o/V2LZTUcL9IiAPobHfx9CVH8hzhEZUMet40MzXqKxr2OXHA6PmyfMXcsc66np6si0Rz1ZheYLOJppSxF2222w/TXjy1FXBOfvY/TgMBDc1p9F9i264cQzPZbVk0WXV9CsQ8EQwOBSKx0PwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "activeTab", "tabCapture", "offscreen", "sidePanel"],
+  "host_permissions": ["http://127.0.0.1:4820/*", "https://www.youtube.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "yt-lang-learn", "default_popup": "popup.html" },
+  "side_panel": { "default_path": "panel.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "exclude_matches": ["https://www.youtube.com/live_chat*"],
+      "js": ["shared.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-subtitles": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "2言語字幕の表示を切り替える" },
+    "save-phrase": { "suggested_key": { "default": "Alt+Shift+P" }, "description": "今の字幕をフレーズに保存する" }
+  }
+}

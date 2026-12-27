@@ -1,0 +1,74 @@
+import json
+
+import pytest
+
+from ytll import ai
+from ytll.ai import AI, AIError, read_cues, read_json, read_phrases
+from ytll.text import Unit
+
+UNITS = [Unit(i * 1000, i * 1000 + 900, f"line {i}") for i in range(4)]
+
+
+def test_times_come_from_our_units():
+    cues = read_cues({"c": [[0, 1, "Line 0, line 1.", "訳1"], [2, 3, "Line 2, 3.", "訳2"]]}, UNITS)
+    assert [(c.start, c.end, tr) for c, tr in cues] == [(0, 1900, "訳1"), (2000, 3900, "訳2")]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [[0, 9, "too far", "x"]],
+        [[0, 0, "only one", "x"]],
+        [["0", 3, "wrong type", "x"]],
+        [[0, 3, "", "x"]],
+        [],
+    ],
+)
+def test_unusable_answers_are_refused(answer):
+    with pytest.raises(AIError):
+        read_cues({"c": answer}, UNITS)
+
+
+def test_overlapping_and_reordered_results_are_dropped():
+    cues = read_cues({"c": [[0, 2, "a", "あ"], [1, 3, "b", "い"], [3, 3, "c", "う"]]}, UNITS)
+    assert [c.text for c, _ in cues] == ["a", "c"]
+
+
+def test_json_is_found_inside_a_code_fence():
+    assert read_json('Here:\n```json\n{"c":[]}\n```') == {"c": []}
+    with pytest.raises(AIError):
+        read_json('{"c":[[0,1,"cut o')
+
+
+def test_phrases_must_be_in_the_line_they_name():
+    lines = [{"text": "I would hold my own."}, {"text": "Sure."}]
+    found = read_phrases(
+        {"p": [[0, "hold my own", "引けを取らない", "競争で"], [1, "break a leg", "頑張れ", ""]]}, lines
+    )
+    assert [p["text"] for p in found] == ["hold my own"]
+
+
+def test_next_cli_takes_over_and_the_broken_one_rests(monkeypatch):
+    monkeypatch.setattr(ai.shutil, "which", lambda name: f"/bin/{name}")
+    asked = []
+
+    def runner(provider, prompt):
+        asked.append(provider)
+        if provider == "claude":
+            raise AIError("limit reached")
+        return json.dumps({"ok": 1})
+
+    service = AI(runner)
+    assert service.ask("auto", lambda p: "x", lambda v: v) == ("codex", {"ok": 1})
+    assert service.ask("auto", lambda p: "x", lambda v: v)[0] == "codex"
+    assert asked == ["claude", "codex", "codex"]
+    assert service.candidates("off") == []
+
+
+def test_every_cli_is_started_without_tools():
+    claude, _ = ai.command("claude", "p", "/tmp/x")
+    assert claude[claude.index("--tools") + 1] == "" and "--strict-mcp-config" in claude
+    codex, _ = ai.command("codex", "p", "/tmp/x")
+    assert codex[codex.index("--sandbox") + 1] == "read-only" and "--ignore-user-config" in codex
+    hermes, _ = ai.command("hermes", "p", "/tmp/x")
+    assert hermes[hermes.index("-t") + 1] == "none"

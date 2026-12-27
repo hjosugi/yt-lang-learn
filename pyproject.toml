@@ -1,0 +1,39 @@
+[project]
+name = "yt-lang-learn"
+version = "0.1.0"
+description = "YouTube を2言語字幕で見て、フレーズを残し、復習する (ローカルサーバー + Chrome 拡張)"
+readme = "README.md"
+license = "0BSD"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "yt-tools",
+    "faster-whisper>=1.2",
+    "numpy>=2",
+]
+
+[project.scripts]
+ytll = "ytll.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.32.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ytll"]
+
+[tool.uv.sources]
+yt-tools = { git = "https://github.com/hjosugi/youtube-tools", subdirectory = "apps/yt" }
+
+[dependency-groups]
+dev = ["pytest>=9.1.1", "ruff>=0.16.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]  # the formatter wraps code; Japanese messages count double
