@@ -1,8 +1,4 @@
-"""Text work done by an agent CLI you already pay for: Claude Code, Codex or Hermes.
-
-No API key is used. A transcript is text written by strangers, so every CLI is started
-without tools, in an empty directory, and its answer is only ever read as data.
-"""
+"""Optional agent translation. Billing depends on each CLI's provider and login."""
 
 from __future__ import annotations
 
@@ -13,13 +9,15 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 
+from . import allowance
 from .text import UNSPACED, Unit, base_lang
 
-ORDER = ("claude", "codex", "hermes")
+ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Require opt-in.
 # Units per call. Codex spends about 14k tokens on its own instructions each time, so it gets
 # larger batches; Claude Code with a replaced system prompt spends under 1k.
-BATCH = {"claude": 60, "codex": 160, "hermes": 80}
+BATCH = {"local": 32, "muse": 60, "claude": 60, "codex": 160, "hermes": 80}
 TIMEOUT = 240
 COOL_DOWN = 10 * 60  # seconds a CLI is skipped after it failed (not logged in, limit reached, ...)
 
@@ -51,11 +49,43 @@ class AIError(RuntimeError):
 
 
 def lang_name(code: str) -> str:
-    return NAMES.get(base_lang(code), code or "the original language")
+    scripts = {"zh-hant": "Traditional Chinese", "zh-hans": "Simplified Chinese"}
+    return scripts.get(code.lower(), NAMES.get(base_lang(code), code or "the original language"))
+
+
+class MuseBusy(AIError):
+    """Do not consume subtitle retry attempts while the allowance is exhausted."""
+
+    def __init__(self, status):
+        self.status = status
+        super().__init__(status["message"])
 
 
 def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input."""
+    if provider == "muse":
+        # Large transcripts should never appear in the process listing.
+        return [
+            "muse",
+            "exec",
+            "--preset",
+            "empty",
+            "--contributor-mode",
+            "off",
+            "--disable-shell",
+            "--disable-write",
+            "--disable-web-tools",
+            "--no-foreign-personal-context",
+            "--disable-request-user-input",
+            "--disable-reminders",
+            "--no-session-log",
+            "--max-model-steps",
+            "1",
+            "--reasoning-effort",
+            "low",
+            "--prompt-file",
+            str(Path(cwd) / "request.txt"),
+        ], None
     if provider == "claude":
         return [
             "claude",
@@ -77,7 +107,8 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
             "codex",
             "exec",
             "--ignore-user-config",
-            "--ignore-rules",
+            "--no-read-memories",
+            "--no-subagents",
             "--ephemeral",
             "--skip-git-repo-check",
             "--sandbox",
@@ -91,13 +122,19 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
             "-",
         ], f"{SYSTEM}\n\n{prompt}"
     if provider == "hermes":
-        return ["hermes", "-z", f"{SYSTEM}\n\n{prompt}", "--ignore-rules", "-t", "none"], None
+        return ["hermes", "-z", f"{SYSTEM}\n\n{prompt}", "-t", "none"], None
     raise AIError(f"unknown provider: {provider}")
 
 
 def run_cli(provider: str, prompt: str, timeout: int = TIMEOUT) -> str:
+    if provider == "muse":
+        status = allowance.check()
+        if status["busy"]:
+            raise MuseBusy(status)
     with tempfile.TemporaryDirectory(prefix="ytll-ai-") as cwd:
         args, stdin = command(provider, prompt, cwd)
+        if provider == "muse":
+            (Path(cwd) / "request.txt").write_text(SYSTEM + "\n\n" + prompt, encoding="utf-8")
         try:
             done = subprocess.run(
                 args,
@@ -107,6 +144,7 @@ def run_cli(provider: str, prompt: str, timeout: int = TIMEOUT) -> str:
                 text=True,
                 timeout=timeout,
                 cwd=cwd,
+                env=allowance.environment(),
             )
         except subprocess.TimeoutExpired as error:
             raise AIError(f"{provider} が {timeout} 秒以内に答えませんでした") from error
@@ -121,6 +159,8 @@ def run_cli(provider: str, prompt: str, timeout: int = TIMEOUT) -> str:
                 pass
     if done.returncode != 0:
         detail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        if provider == "muse":
+            detail = "muse login でログインし、muse usage で利用状況を確認してください"
         raise AIError(f"{provider} が失敗しました: {detail}")
     return answer
 
@@ -145,9 +185,12 @@ class AI:
     def __init__(self, runner=run_cli) -> None:
         self._run = runner
         self._rest_until: dict[str, float] = {}
+        self._busy = None
         self._lock = threading.Lock()
 
     def candidates(self, choice: str) -> list[str]:
+        if choice == "local":
+            return ["local"]
         if choice == "off":
             return []
         names = ORDER if choice == "auto" else (choice,)
@@ -157,11 +200,20 @@ class AI:
 
     def ask(self, choice: str, prompt_for, check):
         """prompt_for(provider) -> prompt; check(dict) -> result, raising AIError if unusable."""
+        if choice == "local":
+            raise AIError("端末内翻訳では AI エージェントを呼び出しません")
         problems = []
+        if choice == "muse" and self._busy and self._busy["until"] > time.time():
+            raise MuseBusy(self._busy)
         for provider in self.candidates(choice):
             prompt = prompt_for(provider)
             try:
                 answer = self._run(provider, prompt)
+            except MuseBusy as error:
+                with self._lock:
+                    self._busy = error.status
+                    self._rest_until[provider] = time.monotonic() + max(0, self._busy["until"] - time.time())
+                raise
             except AIError as error:
                 problems.append(str(error))
                 with self._lock:
@@ -211,11 +263,14 @@ def read_cues(value: dict, units: list[Unit]) -> list[tuple[Unit, str]]:
     """Check the answer against the lines that were sent. The times always come from us."""
     cues: list[tuple[Unit, str]] = []
     expected = 0
-    for item in value.get("c") or []:
+    rows = value.get("c")
+    if not isinstance(rows, list):
+        raise AIError("翻訳データを取得できませんでした")
+    for item in rows:
         if not (isinstance(item, list) and len(item) >= 4):
             continue
         first, last, text, tr = item[:4]
-        if not (isinstance(first, int) and isinstance(last, int)):
+        if type(first) is not int or type(last) is not int:
             continue
         if not (isinstance(text, str) and isinstance(tr, str) and text.strip() and tr.strip()):
             continue
@@ -241,7 +296,7 @@ def phrase_prompt(lines: list[dict], lang: str, native: str, level: str, count: 
         "Prefer reusable phrases, idioms, collocations, phrasal verbs and grammar patterns over single "
         "words, names and trivia. Skip anything already saved. The phrase must appear in the line.\n"
         f"Write meaning and note in {lang_name(native)}. The note says in one short sentence how or when "
-        "it is used.\n"
+        "it is used or why it can be difficult to catch in conversation. Do not claim to have heard the audio.\n"
         'Answer: {"p":[[line_number,"phrase","meaning here","note"],...]}\n\n'
         + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     )
@@ -249,8 +304,16 @@ def phrase_prompt(lines: list[dict], lang: str, native: str, level: str, count: 
 
 def read_phrases(value: dict, lines: list[dict]) -> list[dict]:
     found = []
-    for item in value.get("p") or []:
-        if not (isinstance(item, list) and len(item) >= 3 and isinstance(item[0], int)):
+    rows = value.get("p")
+    if not isinstance(rows, list):
+        raise AIError("フレーズの形式が正しくありません")
+    for item in rows:
+        if not (
+            isinstance(item, list)
+            and len(item) >= 3
+            and type(item[0]) is int
+            and all(isinstance(part, str) for part in item[1:4])
+        ):
             continue
         if not (0 <= item[0] < len(lines)):
             continue
@@ -259,10 +322,20 @@ def read_phrases(value: dict, lines: list[dict]) -> list[dict]:
         if not phrase or not meaning or len(phrase) > 200:
             continue
         line = lines[item[0]]
-        if _letters(phrase)[:12] not in _letters(line["text"]):
+        if not _letters(phrase) or not _in_context(phrase, line["text"]):
             continue  # not in the line it claims to come from: the time would be wrong
         found.append({"line": line, "text": phrase, "tr": meaning, "note": note})
     return found
+
+
+def _in_context(phrase: str, text: str) -> bool:
+    def clean(value):
+        return " ".join(value.casefold().replace("’", "'").split())
+
+    value = clean(phrase)
+    if re.search(r"[ぁ-ヿ一-鿿ก-๙]", value):
+        return value in clean(text)
+    return bool(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", clean(text)))
 
 
 def _letters(text: str) -> str:

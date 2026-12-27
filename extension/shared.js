@@ -10,6 +10,7 @@ const YTLL_DEFAULTS = {
   linger: 1.5, // seconds a subtitle stays after it was spoken
   size: 100, // percent
   bottom: 9, // percent of the player's height below the subtitles
+  highlight: true, // underline the spoken word when a timing is available
   hideTarget: false, // show the translation only while paused or pointed at
 }
 
@@ -21,6 +22,24 @@ const YTLL_LENGTHS = {
 }
 
 const YTLL_WIDE = /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/g
+
+// A translation belongs to the whole line. A selected phrase keeps the line
+// as context so its own meaning can be added independently during review.
+function ytllPhrase(videoId, cue, source, selection) {
+  const picked =
+    source?.contains(selection?.anchorNode) && source.contains(selection.focusNode)
+      ? selection.toString().trim()
+      : ""
+  const text = picked && cue.text.includes(picked) ? picked : cue.text
+  return {
+    video_id: videoId,
+    start: cue.start,
+    end: cue.end,
+    text,
+    tr: text === cue.text ? cue.tr : "",
+    context: cue.text,
+  }
+}
 
 /** Text length where a full-width character counts as two. */
 function ytllWidth(text) {
@@ -50,10 +69,22 @@ function ytllGroup(cues, length) {
       Boolean(last.tr) === Boolean(cue.tr)
     ) {
       last.text = ytllJoin(last.text, cue.text)
+      if (cue.words?.length) {
+        const offset = Array.from(last.text).length - Array.from(cue.text).length
+        last.words = (last.words || []).concat(
+          cue.words.map(([a, b, s, e]) => [a, b, s + offset, e + offset]),
+        )
+      }
       last.tr = ytllJoin(last.tr, cue.tr)
       last.end = Math.max(last.end, cue.end)
     } else {
-      groups.push({ start: cue.start, end: cue.end, text: cue.text, tr: cue.tr })
+      groups.push({
+        start: cue.start,
+        end: cue.end,
+        text: cue.text,
+        tr: cue.tr,
+        ...(cue.words ? { words: cue.words } : {}),
+      })
     }
   }
   return groups
@@ -85,6 +116,17 @@ async function ytllApi(path, body) {
   return answer.value
 }
 
+// A seek should never count the skipped interval as something the viewer heard.
+function ytllSpan(spans, pos, delta, rate) {
+  const last = spans.at(-1)
+  const duration = Math.round(Math.max(0, delta) * rate)
+  if (last && pos >= last[1] && pos - last[1] <= duration + 450) {
+    last[1] = pos
+  } else {
+    spans.push([Math.max(0, pos - duration), pos])
+  }
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { ytllGroup, ytllIndexAt, ytllClock, ytllJoin, ytllWidth, YTLL_DEFAULTS }
+  module.exports = { ytllSpan, ytllGroup, ytllIndexAt, ytllClock, ytllJoin, ytllWidth, YTLL_DEFAULTS }
 }

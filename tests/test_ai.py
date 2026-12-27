@@ -72,3 +72,28 @@ def test_every_cli_is_started_without_tools():
     assert codex[codex.index("--sandbox") + 1] == "read-only" and "--ignore-user-config" in codex
     hermes, _ = ai.command("hermes", "p", "/tmp/x")
     assert hermes[hermes.index("-t") + 1] == "none"
+
+
+def test_partial_word_and_bad_value_are_ignored():
+    lines = [{"text": "This is right."}]
+    items = [[0, "his", "partial"], [0, "This", "これ"], [0, None, "null"], [True, "This", "bad"]]
+    assert [item["text"] for item in read_phrases({"p": items}, lines)] == ["This"]
+
+
+def test_non_list_and_bool_agent_output_rejected():
+    for response in [{"c": 21}, {"c": [[False, 3, "bad", "bad"]]}]:
+        with pytest.raises(AIError):
+            read_cues(response, UNITS)
+
+
+def test_explicit_agent_does_not_inherit_api_key_environment(monkeypatch):
+    def fake(args, **kwargs):
+        assert "OPENAI_API_KEY" not in kwargs["env"]
+        assert "ANTHROPIC_API_KEY" not in kwargs["env"]
+        assert "--ignore-rules" not in args
+        return ai.subprocess.CompletedProcess(args, 0, "test", "")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "unused-test-value")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-value")
+    monkeypatch.setattr(ai.subprocess, "run", fake)
+    assert ai.run_cli("claude", "sample") == "test"

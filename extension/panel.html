@@ -13,13 +13,22 @@
     <button role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1">表示設定</button>
   </div>
   <div id="tools">
-    <input type="search" id="query" placeholder="字幕を検索" aria-label="字幕を検索">
-    <label class="check"><input type="checkbox" id="follow" checked> 再生に合わせて動かす</label>
+    <div id="practice" hidden>
+      <button id="miss" title="聞き逃しを復習に追加（Alt + M）">聞き逃しを残す</button>
+      <button id="replay" title="字幕なしで聞き直す（Alt + R）">字幕なしで再生 0.8×</button>
+      <a id="review" target="_blank">この動画で練習</a>
+    </div>
+    <input type="search" id="query" placeholder="原文・訳を検索" maxlength="160" aria-label="字幕を検索">
+    <div class="line-tools">
+      <label class="check"><input type="checkbox" id="follow" checked> 自動スクロール</label>
+      <a id="reader" target="_blank" hidden>字幕を読む</a>
+    </div>
   </div>
 </header>
 <main>
   <section id="lines" role="tabpanel" aria-labelledby="tab-lines">
     <ol id="list"></ol>
+    <div id="pager" hidden><button id="prev">前へ</button><span id="matches"></span><button id="next">次へ</button></div>
   </section>
   <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <form id="form">
@@ -60,10 +69,13 @@
       <label>下からの位置 <output name="bottom-value"></output>
         <input type="range" name="bottom" min="2" max="75" step="1">
       </label>
+      <label class="check"><input type="checkbox" name="highlight"> 話している単語を強調する</label>
       <label class="check"><input type="checkbox" name="hideTarget"> 訳は一時停止かポインターを重ねたときだけ出す</label>
     </form>
     <h2>キー操作</h2>
     <dl>
+      <dt>Alt + M</dt><dd>聞き逃したところを復習に残す</dd>
+      <dt>Alt + R</dt><dd>字幕を隠し、直前の一言を 0.8× で再生して止める</dd>
       <dt>Alt + ,</dt><dd>今の字幕の頭に戻る。続けて押すと1つ前へ</dd>
       <dt>Alt + .</dt><dd>次の字幕へ</dd>
       <dt>Alt + Shift + P</dt><dd>今の字幕をフレーズに保存</dd>
@@ -72,6 +84,7 @@
     <p class="note">言語、AI、音声認識の設定は <a href="http://127.0.0.1:4820/#settings" target="_blank">履歴と復習のページ</a> にあります。</p>
   </section>
 </main>
+<script src="timing.js"></script>
 <script src="shared.js"></script>
 <script src="panel.js"></script>
 </html>

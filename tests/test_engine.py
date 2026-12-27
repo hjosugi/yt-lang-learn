@@ -16,6 +16,9 @@ class FakeListener:
     def __init__(self):
         self.calls = 0
 
+    def warm(self, model):
+        pass
+
     def words(self, samples, model, lang="", scale=1.0):
         self.calls += 1
         return (
@@ -53,11 +56,11 @@ def ready(store, units=40, source="auto:en", lang="en"):
 
 def test_batch_starts_near_the_playhead_and_skips_finished_cues(store, engine):
     video = ready(store)
-    view = Viewing(pos=100_000)
-    batch = engine.next_batch(video, view, store.settings(), 10)
+    view, settings = Viewing(pos=100_000), store.settings() | {"ai": "auto"}
+    batch = engine.next_batch(video, view, settings, 10)
     assert batch[0].start == 55_000 and len(batch) == 10
     engine.translate(video, batch, "auto")
-    following = engine.next_batch(video, view, store.settings(), 10)
+    following = engine.next_batch(video, view, settings, 10)
     assert following[0].start == 105_000
     cues = store.cues(VIDEO, "ja")
     assert len(cues) == 40
@@ -163,3 +166,182 @@ def test_a_short_look_is_in_the_history_but_a_paused_tab_is_not(store, engine):
     assert store.history() == []
     engine.report(VIDEO, 0, 0, "Title", playing=True)
     assert len(store.history()) == 1
+
+
+def test_live_silence_language_consensus_and_partial_replay(engine, store, monkeypatch):
+    store.touch_video(VIDEO)
+    pcm = bytes(16000 * 2 * 4)
+    words = [Word(0, 1000, " What's"), Word(1060, 2340, " up?")]
+    samples = iter(
+        [([], "en", 1), (words, "en", 0.6), (words, "es", 0.57), (words, "en", 0.66), (words, "en", 0.6)]
+    )
+    monkeypatch.setattr(engine.listener, "words", lambda *args: next(samples))
+    engine.listen_live(VIDEO, 0, 1, pcm)
+    assert not store.video(VIDEO)["source"] and not store.video(VIDEO)["lang"]
+    assert "話し声" in engine.status[VIDEO]["asr"]
+    store.add_units(VIDEO, [Unit(3000, 4500, "keep")])
+    engine.listen_live(VIDEO, 3400, 1, pcm)
+    assert store.units(VIDEO)[0].text == "keep"
+    assert store.units(VIDEO)[-1].text.strip() == "up?"
+    assert "判定" in engine.status[VIDEO]["asr"]
+    for start in (8000, 12000):
+        engine.listen_live(VIDEO, start, 1, pcm)
+        assert not store.video(VIDEO)["lang"]
+    engine.listen_live(VIDEO, 16000, 1, pcm)
+    assert store.video(VIDEO)["lang"] == "en"
+    assert "判定" not in engine.status[VIDEO]["asr"]
+
+
+def test_archive_download_does_not_block_the_live_tab(engine, store, monkeypatch):
+    import threading
+
+    hold, downloading, received = (threading.Event() for _ in range(3))
+
+    def download():
+        downloading.set()
+        hold.wait(7)
+        return False
+
+    monkeypatch.setattr(engine, "_listen_ahead", download)
+    monkeypatch.setattr(engine, "listen_live", lambda *args: received.set())
+    engine.start()
+    try:
+        assert downloading.wait(3)
+        engine.hear(VIDEO, 0, 1, b"")
+        assert received.wait(3)
+    finally:
+        hold.set()
+        engine.close()
+    assert not any(thread.is_alive() for thread in engine._threads)
+
+
+def test_recorded_speech_wakes_translation_after_commit(store, engine, monkeypatch):
+    import sqlite3
+
+    video = ready(store, units=0, source="")
+    monkeypatch.setattr("ytll.engine.read_pcm", lambda *_: None)
+    visible = []
+
+    def on_wake():
+        # A second connection can only see committed captions.
+        reader = sqlite3.connect(store.path)
+        try:
+            visible.append(
+                reader.execute(
+                    "SELECT source, EXISTS(SELECT 1 FROM units WHERE video_id=?) FROM videos WHERE id=?",
+                    (VIDEO, VIDEO),
+                ).fetchone()
+            )
+        finally:
+            reader.close()
+
+    monkeypatch.setattr(engine, "wake", on_wake)
+    engine.listen_slot(video, 0, None, "base")
+    assert visible == [("asr", 1)]
+
+
+def test_what_is_being_said_is_translated_first(store, engine):
+    video = ready(store, units=100)
+    settings = store.settings() | {"ai": "local"}
+    batch = engine.next_batch(video, Viewing(pos=100_000), settings, 32)
+    assert batch[0].end > 100_000 and len(batch) <= 6
+    store.add_cues(VIDEO, "ja", [(u, "x") for u in store.units(VIDEO, 100_000 - 5000, 121_000)], "local")
+    batch = engine.next_batch(video, Viewing(pos=100_000), settings, 32)
+    assert batch[0].start < 100_000  # then what was just said, and what comes next
+
+
+class NoTrack:
+    live, lang, manual, auto, has_chat = "not_live", "en", {}, {}, False
+    info = {"title": "t", "duration": 60}
+
+    def __init__(self, quick, track=None):
+        self.quick, self.track = quick, track
+
+    def spoken_track(self):
+        return self.track
+
+    def human_track(self, _lang):
+        return None
+
+
+def test_nothing_found_quickly_is_looked_up_again_while_listening(store, engine):
+    asked = []
+
+    def look(video_id, thorough=False):
+        asked.append(thorough)
+        assert engine.fetching(video_id) is not thorough
+        return NoTrack(not thorough, ("auto:en", [Unit(0, 2000, "found after all")]) if thorough else None)
+
+    engine._look = look
+    store.touch_video(VIDEO)
+    engine.fetch(VIDEO, wait=True)
+    assert asked == [False, True] and not engine.fetching(VIDEO)
+    assert store.video(VIDEO)["source"] == "auto:en" and [u.text for u in store.units(VIDEO)] == [
+        "found after all"
+    ]
+
+
+def test_a_failed_second_look_changes_nothing(store, engine):
+    def look(_video_id, thorough=False):
+        if thorough:
+            raise RuntimeError("offline")
+        return NoTrack(True)
+
+    engine._look = look
+    store.touch_video(VIDEO)
+    engine.fetch(VIDEO, wait=True)
+    assert "字幕がありません" in engine.status[VIDEO]["subs"]
+
+
+def test_a_look_that_needs_the_whole_player_still_works(monkeypatch):
+    from ytll import youtube
+
+    tried = []
+
+    def read(self, options):
+        tried.append(bool(options))
+        if options:
+            raise youtube.YouTubeError("no")
+        return {"language": "en"}
+
+    monkeypatch.setattr(youtube.Look, "_read", read)
+    look = youtube.Look("aaaaaaaaaaa")
+    assert tried == [True, False] and look.lang == "en" and not look.quick
+
+
+def test_only_the_format_that_is_read_is_listed(monkeypatch):
+    import yt_dlp
+
+    from ytll import youtube
+
+    def extract(ydl, _url, download, process):
+        assert not download and not process
+        return {"formats_built": ydl.get_info_extractor("Youtube")._SUBTITLE_FORMATS}
+
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info", extract)
+    assert youtube.Look("aaaaaaaaaaa").info["formats_built"] == ("json3",)
+    # A download goes through an extractor of its own and keeps every format.
+    assert len(yt_dlp.YoutubeDL({"quiet": True}).get_info_extractor("Youtube")._SUBTITLE_FORMATS) > 1
+
+
+def test_delayed_slow_lookup_cannot_recreate_a_deleted_video(store, engine):
+    store.touch_video(VIDEO)
+
+    def lookup(_video_id, thorough=False):
+        if thorough:
+            engine.forget(VIDEO)
+        return NoTrack(not thorough)
+
+    engine._look = lookup
+    engine.fetch(VIDEO, wait=True)
+    assert not engine.fetching(VIDEO)
+    assert store.video(VIDEO) is None and VIDEO not in engine.status
+
+
+def test_model_warmup_does_not_install_files_for_an_unknown_language(store, monkeypatch):
+    from ytll import localmt
+
+    translator = localmt.Japanese()
+    monkeypatch.setattr(translator, "_load", lambda: pytest.fail("must not run installer"))
+    translator.warm()
+    assert not localmt.model_dir().exists()

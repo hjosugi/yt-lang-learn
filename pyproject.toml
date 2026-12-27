@@ -1,6 +1,6 @@
 [project]
 name = "yt-lang-learn"
-version = "0.1.0"
+version = "0.2.0"
 description = "YouTube を2言語字幕で見て、フレーズを残し、復習する (ローカルサーバー + Chrome 拡張)"
 readme = "README.md"
 license = "0BSD"
@@ -9,6 +9,9 @@ dependencies = [
     "yt-tools",
     "faster-whisper>=1.2",
     "numpy>=2",
+    "sentencepiece>=0.2.1",
+    "ctranslate2>=4.5",
+    "mcp>=1.25,<2",
 ]
 
 [project.scripts]
@@ -20,6 +23,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ytll"]
+
+[tool.hatch.build.targets.wheel.force-include]
+extension = "ytll/extension"
 
 [tool.uv.sources]
 yt-tools = { git = "https://github.com/hjosugi/youtube-tools", subdirectory = "apps/yt" }

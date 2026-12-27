@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__
+from . import __version__, launch, muse
 from .env import load_env
 
 UNIT = """[Unit]
@@ -23,6 +23,29 @@ Nice=10
 
 [Install]
 WantedBy=default.target
+"""
+
+
+BACKUP_UNIT = """[Unit]
+Description=yt-lang-learn の控えを Google Drive に置く
+
+[Service]
+Type=oneshot
+ExecStart={python} -m ytll backup
+Environment=PATH={path}
+Nice=10
+"""
+# The morning copy feeds the 8 a.m. reminder; the late one takes in what was reviewed that day.
+BACKUP_TIMER = """[Unit]
+Description=yt-lang-learn の控えを1日4回置く
+
+[Timer]
+OnCalendar=*-*-* 07,12,18,23:30
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target
 """
 
 
@@ -44,11 +67,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
+    muse.add_command(sub)
+    timing = sub.add_parser("timings", help="保存した字幕に単語時刻を追加する")
+    timing.add_argument("url")
+    timing.add_argument("--align", action="store_true", help="保存済みの英語の音声と手動字幕を端末内で照合")
+    browser = sub.add_parser("open", help="拡張を読み込んだ別の Brave / Chromium で学習を始める")
+    browser.add_argument("url", nargs="?", help="動画 URL か ID。省略時は今日の聞き取り")
+    sub.add_parser("mcp", help="Muse Code から呼び出す聞き取り用 MCP サーバー（標準入出力）")
     serve = sub.add_parser("serve", help="拡張機能と履歴ページのためのサーバーを動かす")
     serve.add_argument("--port", type=int, default=4820)
 
     prepare = sub.add_parser("prepare", help="1本の字幕を最後まで作る (取得 → 音声認識 → 修正と翻訳)")
     prepare.add_argument("url")
+
+    coach = sub.add_parser("coach", help="今日の問題か指定動画の数場面にだけ Muse Code で解説を付ける")
+    coach.add_argument("url", nargs="?", help="動画 URL か ID。省略時は今日の問題")
+    coach.add_argument("--limit", type=int, default=3, help="解説する場面数の上限（1～12、依頼は1回）")
+
+    polish = sub.add_parser("polish", help="既存の自動訳を Muse Code で会話の流れに合わせて調整する")
+    polish.add_argument("url")
+    polish.add_argument("--from", dest="start", type=parse_time, default=0)
+    polish.add_argument("--batches", type=int, default=1, help="依頼回数の上限（0 は最後まで）")
+    from .polish import CHUNK
+
+    polish.add_argument("--lines", type=int, default=CHUNK, help="1回あたりの行数（1～160）")
 
     text = sub.add_parser("sub", help="字幕をファイルに書き出す")
     text.add_argument("url")
@@ -65,15 +107,26 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--to", dest="end", type=parse_time, help="終わり")
     video.add_argument("-o", "--output", type=Path)
 
+    pack = sub.add_parser("repack", help="保存済み MKV の字幕を、再取得せずに新しいファイルへ差し替える")
+    pack.add_argument("url")
+    pack.add_argument("-o", "--output", type=Path, help="保存先フォルダ。省略時は元ファイルと同じ場所")
+
     phrases = sub.add_parser("phrases", help="全文から覚えたいフレーズの候補を選ぶ")
     phrases.add_argument("url")
 
+    sub.add_parser("model", help="英日翻訳モデルを取得または照合する")
+    takeout = sub.add_parser("import-history", help="Google Takeout の再生履歴 JSON を取り込む")
+    takeout.add_argument("path", type=Path)
+    takeout.add_argument(
+        "--captions", action="store_true", help="履歴にある全動画の字幕を順次取得する（サーバー稼働中）"
+    )
     history = sub.add_parser("history", help="見た動画の履歴")
     history.add_argument("query", nargs="?", default="")
     sub.add_parser("review", help="今日復習するフレーズを表示する")
     backup = sub.add_parser("backup", help="Google Drive に控えを置く (rclone)")
     backup.add_argument("--remote", help="送り先 (既定は .env の YTLL_REMOTE か gdrive:yt-lang-learn)")
-    sub.add_parser("service", help="ログイン時にサーバーが動くよう systemd に登録する")
+    service = sub.add_parser("service", help="ログイン時にサーバーが動くよう systemd に登録する")
+    service.add_argument("--backup", action="store_true", help="Google Drive への控えも1日4回とる")
     return parser
 
 
@@ -87,6 +140,24 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         print(f"ytll: {error}", file=sys.stderr)
         return 1
+
+
+def cmd_timings(args):
+    from contextlib import closing
+
+    from .db import Store
+    from .timing import prepare
+    from .youtube import video_id_of
+
+    with closing(Store()) as store:
+        count = prepare(store, video_id_of(args.url), align_audio=args.align)
+        print(f"単語時刻 {count}件を保存しました")
+
+
+def cmd_mcp(_args):
+    from .muse_server import serve
+
+    serve()
 
 
 def cmd_serve(args) -> None:
@@ -109,7 +180,7 @@ def open_video(url: str):
     engine = Engine(store)
     video_id = video_id_of(url)
     store.touch_video(video_id)
-    if not store.video(video_id)["source"]:
+    if not store.video(video_id)["source"] or engine.needs_fetch(store.video(video_id)):
         engine.fetch(video_id, wait=True)
     return store, engine, store.video(video_id)
 
@@ -117,29 +188,72 @@ def open_video(url: str):
 def cmd_prepare(args) -> None:
     store, engine, video = open_video(args.url)
     print(f"{video['title']} ({video['duration'] // 60} 分)")
-    engine.start()
-    engine.want_all(video["id"])
-    shown = ""
-    while True:
-        time.sleep(1)
-        video = store.video(video["id"])
-        status = " / ".join(engine.status.get(video["id"], {}).values())
-        if status != shown:
-            shown = status
-            print(f"  {status}", flush=True)
-        view = engine.views[video["id"]]
-        settings = store.settings()
-        if engine.next_slot(video, view, settings) is not None:
-            continue
-        target = engine.target(video)
-        left = store.pending_units(video["id"], target, 0, 1 << 60)
-        left = [u for u in left if engine._tries.get((video["id"], target, u.start), 0) < 2]
-        if not left or not engine.ai.candidates(settings["ai"]):
-            break
-    engine.close()
-    cues = store.cues(video["id"], target)
-    done = sum(1 for cue in cues if cue["tr"])
-    print(f"字幕 {len(cues)} 件、うち翻訳済み {done} 件")
+    try:
+        engine.prepare(video["id"], lambda message: print(f"  {message}", flush=True))
+        found = store.video(video["id"])
+        cues = store.cues(found["id"], engine.target(found))
+        print(f"字幕 {len(cues)} 件、うち翻訳済み {sum(bool(c['tr']) for c in cues)} 件")
+    finally:
+        engine.close()
+        store.close()
+
+
+def cmd_coach(args):
+    from contextlib import closing
+
+    from . import coach
+    from .ai import AI
+    from .db import Store
+    from .youtube import video_id_of
+
+    with closing(Store()) as store:
+        count = coach.run(store, AI(), video_id_of(args.url) if args.url else None, args.limit)
+        print(f"{count}場面の解説を保存しました" if count else "新しく解説が必要な場面はありません")
+
+
+def cmd_polish(args):
+    from . import polish
+    from .db import Store
+    from .engine import Engine
+    from .youtube import video_id_of
+
+    store = Store()
+    try:
+        n = polish.run(
+            store,
+            video_id_of(args.url),
+            Engine(store),
+            args.batches,
+            lambda s: print(s, flush=True),
+            args.start,
+            args.lines,
+        )
+        if not n:
+            print("調整する字幕はありません")
+    finally:
+        store.close()
+
+
+def cmd_model(_args) -> None:
+    from .localmt import install
+
+    print(f"英日翻訳モデルを確認しました　{install()}")
+
+
+def cmd_import(args) -> None:
+    from .db import Store
+    from .history import import_takeout
+
+    store = Store()
+    try:
+        counts = import_takeout(store, args.path, captions=args.captions)
+        print(
+            f"再生履歴を {counts['added']} 件追加、重複 {counts['duplicates']} 件、対象外 {counts['skipped']} 件"
+        )
+        if args.captions:
+            print(f"字幕の取得待ちに {counts['queued']} 本を追加しました。ytll serve で処理します")
+    finally:
+        store.close()
 
 
 def cmd_sub(args) -> None:
@@ -167,7 +281,30 @@ def cmd_video(args) -> None:
         burn=args.burn, comments=args.comments, quality=args.quality, section=section,
         say=lambda message: print(f"  {message}", flush=True),
     )  # fmt: skip
+    if not section:
+        store.remember_media(video["id"], path)
     print(path)
+
+
+def cmd_repack(args) -> None:
+    from contextlib import closing
+
+    from .db import Store
+    from .export import repack
+    from .text import target_for
+    from .youtube import video_id_of
+
+    with closing(Store()) as store:
+        vid = video_id_of(args.url)
+        video = store.video(vid)
+        src = store.media(vid)
+        if not video or not src:
+            raise ValueError("この動画の保存済み MKV がありません")
+        print(
+            repack(
+                src, store.cues(vid, target_for(store.settings(), video["lang"])), args.output or src.parent
+            )
+        )
 
 
 def cmd_phrases(args) -> None:
@@ -182,7 +319,7 @@ def cmd_phrases(args) -> None:
 def cmd_history(args) -> None:
     from .db import Store
 
-    for v in Store().history(args.query):
+    for v in Store().history(args.query, limit=-1):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(v["last_at"]))
         print(
             f"{when}  {v['watched_ms'] // 60000:>4} 分  {v['times']} 回  {v['title']}  https://youtu.be/{v['id']}"
@@ -191,12 +328,18 @@ def cmd_history(args) -> None:
 
 def cmd_review(_args) -> None:
     from .db import Store
-    from .review import due
+    from .listening import lesson
 
-    cards = due(Store())
-    print(f"今日の復習: {len(cards)} 件  http://127.0.0.1:4820/#review")
-    for card in cards:
-        print(f"  {card['text']}  —  {card['tr']}")
+    store = Store()
+    try:
+        today = lesson(store)
+        count = len(today["cards"])
+        print(f"今日の聞き取り　{count}問　http://127.0.0.1:4820/#review")
+        for card in today["cards"]:
+            if card["video_id"]:
+                print(f"  https://youtu.be/{card['video_id']}?t={max(0, card['start'] // 1000 - 1)}")
+    finally:
+        store.close()
 
 
 def cmd_backup(args) -> None:
@@ -206,19 +349,35 @@ def cmd_backup(args) -> None:
     print(f"{backup(Store(), args.remote)} に保存しました")
 
 
-def cmd_service(_args) -> None:
-    path = Path.home() / ".config" / "systemd" / "user" / "ytll.service"
+def service_units(backup: bool) -> dict[str, str]:
+    """File name -> contents."""
     # The AI CLIs, ffmpeg and rclone are found through PATH, which systemd does not take over.
-    tools = ("claude", "codex", "hermes", "ffmpeg", "rclone", "node", "deno")
+    tools = ("muse", "claude", "codex", "hermes", "ffmpeg", "rclone", "node", "deno")
     folders = [str(Path(found).parent) for tool in tools if (found := shutil.which(tool))]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(UNIT.format(python=sys.executable, path=":".join(dict.fromkeys([*folders, "/usr/bin"]))))
+    values = {"python": sys.executable, "path": ":".join(dict.fromkeys([*folders, "/usr/bin"]))}
+    units = {"ytll.service": UNIT.format(**values)}
+    if backup:
+        units |= {"ytll-backup.service": BACKUP_UNIT.format(**values), "ytll-backup.timer": BACKUP_TIMER}
+    return units
+
+
+def cmd_service(args) -> None:
+    folder = Path.home() / ".config" / "systemd" / "user"
+    folder.mkdir(parents=True, exist_ok=True)
+    units = service_units(args.backup)
+    for name, text in units.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    started = [name for name, text in units.items() if "[Install]" in text]
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "ytll.service"], check=True)
-    print(f"{path} を登録して起動しました。止めるときは systemctl --user disable --now ytll")
+    subprocess.run(["systemctl", "--user", "enable", *started], check=True)
+    subprocess.run(["systemctl", "--user", "restart", *started], check=True)  # also after an update
+    print(f"{folder} に {', '.join(started)} を登録して起動しました")
+    print(f"止めるときは systemctl --user disable --now {' '.join(started)}")
 
 
 COMMANDS = {
-    "serve": cmd_serve, "prepare": cmd_prepare, "sub": cmd_sub, "video": cmd_video, "phrases": cmd_phrases,
+    "timings":cmd_timings,
+    "open":launch.study_browser, "study":muse.study, "mcp":cmd_mcp, "serve": cmd_serve, "prepare": cmd_prepare, "sub": cmd_sub, "video": cmd_video, "repack": cmd_repack, "phrases": cmd_phrases,
+    "coach":cmd_coach, "polish":cmd_polish, "muse": muse.command, "model": cmd_model, "import-history": cmd_import,
     "history": cmd_history, "review": cmd_review, "backup": cmd_backup, "service": cmd_service,
 }  # fmt: skip

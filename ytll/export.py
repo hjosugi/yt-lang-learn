@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 import tempfile
@@ -135,9 +137,15 @@ def to_ass(cues: list[dict], comments: list[dict], length: int, offset: int = 0,
     shifted = [c for c in shifted if c["at"] is None or c["at"] >= 0]
     for start, lane, width, text in place_comments(shifted, length):
         y = 12 + lane * LANE
+        stop = min(length, start + CROSSING)
+        if stop // 10 <= start // 10:
+            continue
+        # A subtitle extending past the picture lengthens the MKV timeline. Keep scrolling
+        # at the original speed even when the last comment has only a moment on screen.
+        x = round(WIDTH - (WIDTH + width) * (stop - start) / CROSSING)
         out.append(
-            f"Dialogue: 0,{ass_time(start)},{ass_time(start + CROSSING)},Chat,,0,0,0,,"
-            f"{{\\move({WIDTH},{y},{-width},{y})}}{text}"
+            f"Dialogue: 0,{ass_time(start)},{ass_time(stop)},Chat,,0,0,0,,"
+            f"{{\\move({WIDTH},{y},{x},{y})}}{text}"
         )
     return "\n".join(out) + "\n"
 
@@ -209,5 +217,73 @@ def make_video(
                 args += [f"-metadata:s:s:{index}", f"title={title}"]
             ffmpeg([*args, "out.mkv"], work)
             made, target = Path(work) / "out.mkv", folder / f"{name}.mkv"
-        made.replace(target)
+        return keep_copy(made, target)
+
+
+def keep_copy(made, target):
+    # Preserve a previous version (for example one with a different target language).
+    for suffix in range(10000):
+        dest = target if not suffix else target.with_name(f"{target.stem} ({suffix}){target.suffix}")
+        try:
+            os.link(made, dest)
+            target = dest
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError("同名の動画が多すぎます。別の保存先を選んでください")
     return target
+
+
+def repack(source: Path, cues: list[dict], folder: Path) -> Path:
+    """Update our existing switchable tracks in an independent copy, keeping the streams intact."""
+    if source.suffix.lower() != ".mkv" or not cues:
+        raise ValueError("字幕と、以前に保存した MKV が必要です")
+    meta = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name:stream_tags=title:format=duration",
+            "-of",
+            "json",
+            str(source.resolve()),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    video = json.loads(meta.stdout)
+    tracks = [s for s in video["streams"] if s["codec_type"] == "subtitle"]
+    titles = [t.get("tags", {}).get("title", "") for t in tracks]
+    if titles not in (["字幕"], ["字幕とコメント", "字幕", "コメント"]) or any(
+        t["codec_name"] != "ass" for t in tracks
+    ):
+        raise ValueError("このツールで保存した切替式字幕の MKV を指定してください")
+    length = round(float(video["format"]["duration"]) * 1000)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ytll-", dir=folder) as work:
+        dest = Path(work)
+        subs = to_ass(cues, [], length)
+        if ",Sub,," not in subs:
+            raise ValueError("映像に該当する時間帯の字幕がありません")
+        (dest / "sub.ass").write_text(subs, encoding="utf-8")
+        args = ["-i", str(source.resolve()), "-i", "sub.ass"]
+        maps = ["-map", "0:v", "-map", "0:a?"]
+        if len(tracks) == 3:
+            ffmpeg(["-i", str(source.resolve()), "-map", "0:s:2", "-c:s", "copy", "chat.ass"], work)
+            lines = (dest / "chat.ass").read_text(encoding="utf-8-sig").splitlines(keepends=True)
+            chat = "".join(line for line in lines if line.startswith("Dialogue:") and ",Chat,," in line)
+            if not chat:
+                raise ValueError("既存のコメントを取り出せませんでした")
+            (dest / "both.ass").write_text(subs + chat, encoding="utf-8")
+            args += ["-i", "both.ass"]
+            maps += ["-map", "2:s:0", "-map", "1:s:0", "-map", "0:s:2"]
+        else:
+            maps += ["-map", "1:s:0"]
+        args += maps + ["-c", "copy", "-disposition:s:0", "default"]
+        for i, title in enumerate(titles):
+            args += [f"-metadata:s:s:{i}", f"title={title}"]
+        ffmpeg([*args, "out.mkv"], work)
+        return keep_copy(dest / "out.mkv", folder / f"{source.stem} 字幕更新.mkv")

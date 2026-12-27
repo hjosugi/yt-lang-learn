@@ -10,10 +10,14 @@ import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
+from contextlib import contextmanager
+from operator import itemgetter
 from pathlib import Path
 
+from . import textindex, translations
 from .env import folder
-from .text import Unit
+from .text import Unit, base_lang
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(
@@ -30,10 +34,22 @@ CREATE TABLE IF NOT EXISTS units(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL,
   PRIMARY KEY(video_id, start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS word_times(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  start INTEGER NOT NULL, end INTEGER NOT NULL, token TEXT NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY(video_id,start,token)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cues(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, target TEXT NOT NULL,
   start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL, tr TEXT NOT NULL,
   engine TEXT NOT NULL, PRIMARY KEY(video_id, target, start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS translation_edits(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, target TEXT NOT NULL,
+  start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL, tr TEXT NOT NULL,
+  prior TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(video_id,target,start,end,text)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS coaching(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, start INTEGER NOT NULL,
+  target TEXT NOT NULL, phrase TEXT NOT NULL, context TEXT NOT NULL, nuance TEXT NOT NULL,
+  hint TEXT NOT NULL, PRIMARY KEY(video_id,start,target,phrase)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS heard(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, slot INTEGER NOT NULL,
   PRIMARY KEY(video_id, slot)) WITHOUT ROWID;
@@ -49,22 +65,53 @@ CREATE UNIQUE INDEX IF NOT EXISTS phrases_once ON phrases(video_id, start, text)
 CREATE TABLE IF NOT EXISTS reviews(
   id INTEGER PRIMARY KEY, phrase_id INTEGER NOT NULL REFERENCES phrases(id) ON DELETE CASCADE,
   at INTEGER NOT NULL, grade INTEGER NOT NULL, interval_days REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS review_scenes(
+  review_id INTEGER PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+  video_id TEXT REFERENCES videos(id) ON DELETE SET NULL, start INTEGER NOT NULL, alternate INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS media(
+ video_id TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE, path TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS archive_jobs(
+  video_id TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  state TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL, next_try INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS archive_waiting ON archive_jobs(state,next_try);
+CREATE TABLE IF NOT EXISTS library(
+  video_id TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE, saved_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  key TEXT PRIMARY KEY, watch_id INTEGER UNIQUE NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, spans TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS misses(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE(video_id,pos));
+CREATE TABLE IF NOT EXISTS resolved_misses(
+  miss_id INTEGER PRIMARY KEY REFERENCES misses(id) ON DELETE CASCADE, answered INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lesson_cards(
+  key TEXT PRIMARY KEY, day INTEGER NOT NULL,
+  video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
+  phrase_id INTEGER REFERENCES phrases(id) ON DELETE CASCADE,
+  data TEXT NOT NULL, graded INTEGER);
+CREATE INDEX IF NOT EXISTS reviews_at ON reviews(at,phrase_id);
+CREATE INDEX IF NOT EXISTS phrase_review ON reviews(phrase_id,at);
+CREATE INDEX IF NOT EXISTS phrases_due ON phrases(learning,due_at);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 DEFAULTS = {
     "native": "ja",  # your language
     "learning": "en",  # what a video in your own language is translated into
-    "ai": "auto",  # auto | claude | codex | hermes | off
+    "ai": "local",  # local English → Japanese, or an explicitly chosen agent
+    "daily": 3,
+    "takeout": "on",  # pause or resume only imported caption requests
     "ai_ahead_min": 5,  # how far ahead of playback subtitles are corrected and translated
-    "asr": "ahead",  # ahead | off: listen to videos that have no subtitles
+    "asr": "ahead",  # ahead | off: prioritize the playhead, then finish missing captions
     "asr_model": "auto",  # auto | tiny | base | small
     "asr_ahead_min": 5,
     "level": "中級",
 }
 CHOICES = {
-    "ai": {"auto", "claude", "codex", "hermes", "off"},
+    "ai": {"local", "muse", "auto", "claude", "codex", "hermes", "off"},
     "asr": {"ahead", "off"},
+    "takeout": {"on", "off"},
     "asr_model": {"auto", "tiny", "base", "small"},
 }
 
@@ -91,9 +138,47 @@ class Store:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        self._db.create_function("ytll_lang", 1, base_lang, deterministic=True)
+        self._db.create_function("ytll_fold", 1, str.casefold, deterministic=True)
+        self._db.create_function("ytll_file", 1, lambda path: bool(path and Path(path).is_file()))
+        self._db.execute("PRAGMA busy_timeout=10000")
         self._db.execute("PRAGMA journal_mode=WAL")
+        # Keep committed watch and review records durable even during a power loss.
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("PRAGMA temp_store=MEMORY")
+        self._db.execute("PRAGMA cache_size=-32000")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        self.indexed = textindex.install(self._db)
+        self._memo: OrderedDict = OrderedDict()
+        # An early installation required a mode without a default. Keep its queued work intact.
+        self._legacy_job_mode = any(
+            col["name"] == "mode" for col in self.rows("PRAGMA table_info(archive_jobs)")
+        )
+
+    def queue_captions(self, video_id: str, when: int, *, imported: bool = False) -> bool:
+        """Schedule one video. A Takeout re-import must not start already saved transcripts again."""
+        with self.transaction():
+            if imported and self.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", video_id):
+                return False
+            state = "queued" if imported else "waiting"
+            if self._legacy_job_mode:
+                self.run(
+                    "INSERT INTO archive_jobs(video_id,state,created,mode) VALUES(?,?,?,'captions') "
+                    "ON CONFLICT(video_id) DO NOTHING",
+                    video_id,
+                    state,
+                    when,
+                )
+            else:
+                self.run(
+                    "INSERT INTO archive_jobs(video_id,state,created) VALUES(?,?,?) "
+                    "ON CONFLICT(video_id) DO NOTHING",
+                    video_id,
+                    state,
+                    when,
+                )
+            return bool(self.row("SELECT changes() AS n")["n"])
 
     def close(self) -> None:
         with self._lock:
@@ -103,6 +188,36 @@ class Store:
         with self._lock:
             return [dict(row) for row in self._db.execute(sql, args)]
 
+    def tuples(self, sql: str, *args) -> list[tuple]:
+        """Like rows, for long results where building dicts would take most of the time."""
+        with self._lock:
+            cursor = self._db.cursor()
+            cursor.row_factory = None
+            return cursor.execute(sql, args).fetchall()
+
+    def memo(self, key: tuple, make):
+        """What `make` returned for this key last time. Put the video's `rev` in the key.
+
+        Everyone gets the same object: do not change it. Eight long transcripts fit in about 40 MB.
+        """
+        with self._lock:
+            if key in self._memo:
+                self._memo.move_to_end(key)
+                return self._memo[key]
+        value = make()
+        with self._lock:
+            self._memo[key] = value
+            while len(self._memo) > 8:
+                self._memo.popitem(last=False)
+        return value
+
+    def remove_video(self, video_id: str) -> None:
+        with self._lock:
+            self.run("DELETE FROM videos WHERE id=?", video_id)
+            for key in list(self._memo):
+                if key[1] == video_id:
+                    del self._memo[key]
+
     def row(self, sql: str, *args) -> dict | None:
         found = self.rows(sql, *args)
         return found[0] if found else None
@@ -111,17 +226,25 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args).lastrowid or 0
 
-    def many(self, statements: list[tuple]) -> None:
-        """Several statements that must all happen or none."""
+    @contextmanager
+    def transaction(self):
+        """Serialize related reads and writes with other threads and CLI processes."""
         with self._lock:
+            if self._db.in_transaction:
+                yield
+                return
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                for sql, *args in statements:
-                    self._db.execute(sql, args)
+                yield
+                self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
+
+    def many(self, statements: list[tuple]) -> None:
+        with self.transaction():
+            for sql, *args in statements:
+                self._db.execute(sql, args)
 
     def backup_to(self, target: Path) -> None:
         with self._lock, sqlite3.connect(target) as copy:
@@ -135,17 +258,28 @@ class Store:
         return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
 
     def update_settings(self, values: dict) -> dict:
+        with self.transaction():
+            before = self.settings()
+            self._update(values)
+            saved = self.settings()
+            if any(saved[k] != before[k] for k in ("native", "learning")):
+                self.run("UPDATE videos SET rev=rev+1")
+            return saved
+
+    def _update(self, values: dict) -> None:
         for key, value in values.items():
             if key not in DEFAULTS:
                 continue
             if isinstance(DEFAULTS[key], int):
-                value = max(1, min(60, int(value)))
+                try:
+                    value = max(1, min(10 if key == "daily" else 60, int(value)))
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise ValueError(f"{key} は整数で指定してください") from error
             elif not isinstance(value, str) or not value.strip() or len(value) > 40:
                 raise ValueError(f"{key} の値が正しくありません")
             if key in CHOICES and value not in CHOICES[key]:
                 raise ValueError(f"{key} に {value} は選べません")
             self.run("INSERT OR REPLACE INTO settings VALUES(?,?)", key, json.dumps(value))
-        return self.settings()
 
     # ---- videos and history ----------------------------------------------------------
 
@@ -204,35 +338,209 @@ class Store:
                 watched,
             )
 
-    def history(self, query: str = "", limit: int = 200, offset: int = 0) -> list[dict]:
+    def remember_media(self, video_id: str, path: Path) -> None:
+        self.run("INSERT OR REPLACE INTO media VALUES(?,?)", video_id, str(path.resolve()))
+        self.save_video(video_id)
+
+    def media(self, video_id: str) -> Path | None:
+        row = self.row("SELECT path FROM media WHERE video_id=?", video_id)
+        if row:
+            path = Path(row["path"])
+            if path.is_file() and path.suffix.lower() in (".mkv", ".mp4", ".m4a", ".webm", ".opus", ".ogg"):
+                return path
+        return None
+
+    def save_video(self, video_id: str) -> None:
+        """A prepared video belongs to the library without inventing a viewing."""
+        self.run("INSERT OR IGNORE INTO library VALUES(?,?)", video_id, now())
+
+    def session(
+        self,
+        video_id: str,
+        key: str,
+        seq: int,
+        started: int,
+        at: int,
+        first_pos: int,
+        pos: int,
+        watched: int,
+        spans: list,
+    ) -> bool:
+        """An extension tab sends cumulative snapshots, so a lost response is safe to retry."""
+        with self.transaction():
+            old = self.row(
+                "SELECT s.*, w.video_id FROM sessions s JOIN watches w ON s.watch_id=w.id WHERE s.key=?", key
+            )
+            if old:
+                if old["video_id"] != video_id:
+                    raise ValueError("動画と視聴記録が一致しません")
+                if old["seq"] >= seq:
+                    return False
+                self.run(
+                    "UPDATE watches SET last_at=?, last_pos=?, watched_ms=MAX(watched_ms,?) WHERE id=?",
+                    at,
+                    pos,
+                    watched,
+                    old["watch_id"],
+                )
+                self.run("UPDATE sessions SET seq=?,spans=? WHERE key=?", seq, json.dumps(spans), key)
+            else:
+                watch_id = self.run(
+                    "INSERT INTO watches(video_id,started_at,last_at,first_pos,last_pos,watched_ms) VALUES(?,?,?,?,?,?)",
+                    video_id,
+                    started,
+                    at,
+                    first_pos,
+                    pos,
+                    watched,
+                )
+                self.run("INSERT INTO sessions VALUES(?,?,?,?)", key, watch_id, seq, json.dumps(spans))
+            return True
+
+    def library_summary(self):
+        stats = self.row("""
+            WITH selected AS (
+                SELECT video_id FROM watches UNION SELECT video_id FROM library
+            )
+            SELECT COUNT(*) AS videos,
+                   (SELECT COUNT(DISTINCT video_id) FROM watches) AS watched,
+                   (SELECT COALESCE(SUM(watched_ms),0) FROM watches) AS spent,
+                   (SELECT COUNT(*) FROM misses m WHERE NOT EXISTS
+                       (SELECT 1 FROM resolved_misses r WHERE r.miss_id=m.id)) AS pending,
+                   (SELECT COUNT(*) FROM phrases WHERE learning=1) AS learning
+            FROM selected
+        """)
+        return stats
+
+    def history(
+        self, query: str = "", limit: int = 200, offset: int = 0, *, scope="all", order="recent"
+    ) -> list[dict]:
+        settings = self.settings()
+        filters = {
+            "all": "1",
+            "watched": "w.video_id IS NOT NULL",
+            "halfway": """(SELECT last_pos FROM watches WHERE video_id=v.id ORDER BY last_at DESC,id DESC LIMIT 1)
+                              BETWEEN 10001 AND CASE WHEN v.duration>0 THEN v.duration*970 ELSE 9223372036854775807 END""",
+            "new": "w.video_id IS NULL",
+            "saved": "media.path IS NOT NULL AND ytll_file(media.path)",
+            "missed": "EXISTS(SELECT 1 FROM misses m WHERE m.video_id=v.id AND NOT EXISTS (SELECT 1 FROM resolved_misses x WHERE x.miss_id=m.id))",
+        }
+        ordering = {
+            "recent": "last_at DESC, id",
+            "long": "watched_ms DESC,last_at DESC,id",
+            "title": "title COLLATE NOCASE, id",
+            "frequent": "times DESC,last_at DESC,id",
+        }
+        if scope not in filters or order not in ordering:
+            raise ValueError("履歴の表示条件を確認してください")
         like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        return self.rows(
-            "SELECT v.id, v.title, v.channel, v.duration, v.lang, v.source, v.live,"
-            " COUNT(w.id) AS times, COALESCE(SUM(w.watched_ms),0) AS watched_ms,"
-            " MAX(w.last_at) AS last_at, MIN(w.started_at) AS first_at,"
-            " (SELECT last_pos FROM watches x WHERE x.video_id=v.id ORDER BY last_at DESC LIMIT 1) AS last_pos,"
-            " (SELECT COUNT(*) FROM units u WHERE u.video_id=v.id) AS units,"
-            " (SELECT COUNT(*) FROM phrases p WHERE p.video_id=v.id AND p.learning=1) AS phrases"
-            " FROM videos v JOIN watches w ON w.video_id=v.id"
-            " WHERE v.title LIKE ?1 ESCAPE '\\' OR v.channel LIKE ?1 ESCAPE '\\'"
-            "   OR EXISTS(SELECT 1 FROM units u WHERE u.video_id=v.id AND ?2<>'' AND u.text LIKE ?1 ESCAPE '\\')"
-            " GROUP BY v.id ORDER BY last_at DESC LIMIT ?3 OFFSET ?4",
-            like,
-            query,
-            limit,
-            offset,
-        )
+        with self._lock:  # the table of hits belongs to this one search
+            textindex.recount(self)
+            said = textindex.condition(self, query)
+            result = self.rows(
+                f"""
+                WITH watched AS (
+                    SELECT video_id, COUNT(*) AS times, SUM(watched_ms) AS watched_ms,
+                           MAX(last_at) AS last_at, MIN(started_at) AS first_at
+                    FROM watches GROUP BY video_id
+                ), selected AS (
+                    SELECT v.id,v.title,v.channel,v.duration,v.lang,v.source,v.live,
+                           CASE WHEN ytll_lang(v.lang)=ytll_lang(?5) THEN ?6 ELSE ?5 END AS target,
+                           v.rev, media.path AS media_path, COALESCE(w.times,0) AS times,
+                           COALESCE(w.watched_ms,0) AS watched_ms,COALESCE(w.last_at,l.saved_at) AS last_at,
+                           w.first_at,COUNT(*) OVER() AS matches
+                    FROM videos v LEFT JOIN watched w ON w.video_id=v.id
+                    LEFT JOIN library l ON l.video_id=v.id LEFT JOIN media ON media.video_id=v.id
+                    WHERE (w.video_id IS NOT NULL OR l.video_id IS NOT NULL) AND ({filters[scope]})
+                      AND (?2='' OR v.title LIKE ?1 ESCAPE '\\' OR v.channel LIKE ?1 ESCAPE '\\'
+                        OR {said}
+                        OR EXISTS(SELECT 1 FROM phrases p WHERE p.video_id=v.id AND (p.text LIKE ?1 ESCAPE '\\' OR p.tr LIKE ?1 ESCAPE '\\')))
+                    ORDER BY {ordering[order]} LIMIT ?3 OFFSET ?4
+                )
+                SELECT s.*,
+                     COALESCE((SELECT last_pos FROM watches WHERE video_id=s.id ORDER BY last_at DESC,id DESC LIMIT 1),0) AS last_pos,
+                     COALESCE(i.units,0) AS units,
+                     COALESCE(json_extract(i.translated,'$."'||s.target||'"'),0) AS translated,
+                     (SELECT COUNT(*) FROM misses m WHERE m.video_id=s.id AND NOT EXISTS
+                             (SELECT 1 FROM resolved_misses r WHERE r.miss_id=m.id)) AS pending,
+                     (SELECT COUNT(*) FROM phrases WHERE video_id=s.id AND learning=1) AS phrases,
+                     (SELECT state FROM archive_jobs WHERE video_id=s.id) AS job
+                FROM selected s LEFT JOIN video_index i ON i.video_id=s.id ORDER BY {ordering[order]}
+            """,
+                like,
+                query,
+                limit,
+                offset,
+                settings["native"],
+                settings["learning"],
+            )
+        for video in result:
+            path = video.pop("media_path")
+            video["downloaded"] = bool(path and Path(path).is_file())
+            video["audio_only"] = video["downloaded"] and Path(path).suffix.lower() not in (".mkv", ".mp4")
+        return result
 
     # ---- subtitles -------------------------------------------------------------------
 
-    def add_units(self, video_id: str, units: list[Unit]) -> None:
-        self.many(
-            [
-                ("INSERT OR REPLACE INTO units VALUES(?,?,?,?)", video_id, u.start, u.end, u.text)
-                for u in units
-            ]
-            + [("UPDATE videos SET rev=rev+1 WHERE id=?", video_id)]
+    def phrase_page(self, scope: str, query: str, offset: int) -> dict:
+        """Return one screen plus filter counts. A user's notes and original context are searchable."""
+        limit = 20
+        query = query.strip()
+        if len(query) > 160:
+            raise ValueError("検索は160文字以内です")
+        at = now()
+        source = " FROM phrases p LEFT JOIN videos v ON p.video_id=v.id"
+        args = []
+        if query:
+            source += (
+                " WHERE instr(ytll_fold(p.text||char(10)||p.tr||char(10)||p.note||char(10)||p.context"
+                "||char(10)||ifnull(v.title,'')),?)>0"
+            )
+            args.append(query.casefold())
+        counts = self.row(
+            "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE learning) AS learning,"
+            " COUNT(*) FILTER (WHERE learning AND due_at<=?) AS due,"
+            " COUNT(*) FILTER (WHERE NOT learning) AS waiting" + source,
+            at,
+            *args,
         )
+        if not scope:
+            scope = "learning" if counts["learning"] or not counts["waiting"] else "waiting"
+        filters = {
+            "learning": "p.learning=1",
+            "waiting": "p.learning=0",
+            "due": "p.learning=1 AND p.due_at<=?",
+            "total": "1=1",
+        }
+        if scope not in filters:
+            raise ValueError("フレーズの分類を選んでください")
+        if scope == "due":
+            args.append(at)
+        offset = max(0, min(offset, (counts[scope] - 1) // limit * limit))
+        order = "p.due_at,p.id" if scope == "due" else "p.created_at DESC,p.id DESC"
+        items = self.rows(
+            "SELECT p.id,p.video_id,p.start,p.end,p.lang,p.text,p.tr,p.context,p.note,p.learning,p.due_at,"
+            "p.reps,p.lapses,v.title,ytll_file((SELECT path FROM media WHERE video_id=p.video_id)) AS offline"
+            + source
+            + (" AND " if query else " WHERE ")
+            + filters[scope]
+            + " ORDER BY "
+            + order
+            + " LIMIT ? OFFSET ?",
+            *args,
+            limit,
+            offset,
+        )
+        return {"counts": counts, "scope": scope, "items": items, "offset": offset, "size": limit, "now": at}
+
+    def add_units(self, video_id: str, units: list[Unit]) -> None:
+        with self.transaction():
+            self._db.executemany(
+                "INSERT OR REPLACE INTO units VALUES(?,?,?,?)",
+                [(video_id, u.start, u.end, u.text) for u in units],
+            )
+            translations.reapply(self, video_id, [u.start for u in units])
+            self.bump(video_id)
 
     def units(self, video_id: str, start: int = 0, end: int = 1 << 60) -> list[Unit]:
         return [
@@ -245,49 +553,49 @@ class Store:
             )
         ]
 
-    def has_units(self, video_id: str, start: int, end: int) -> bool:
-        """Whether anything is already written down for a stretch of the video."""
-        found = self.row(
-            "SELECT 1 FROM units WHERE video_id=? AND start<? AND end>? LIMIT 1", video_id, end, start
-        )
-        return found is not None
-
     def add_cues(self, video_id: str, target: str, cues: list[tuple[Unit, str]], engine: str) -> None:
-        self.many(
-            [
-                (
-                    "INSERT OR REPLACE INTO cues VALUES(?,?,?,?,?,?,?)",
-                    video_id,
-                    target,
-                    cue.start,
-                    cue.end,
-                    cue.text,
-                    tr,
-                    engine,
-                )
-                for cue, tr in cues
-            ]
-            + [("UPDATE videos SET rev=rev+1 WHERE id=?", video_id)]
-        )
+        with self.transaction():
+            # Replacing several short units with one longer subtitle retires the covered
+            # cues. Otherwise search, review and the overlay would show both versions.
+            self._db.executemany(
+                "DELETE FROM cues WHERE video_id=? AND target=? AND start>? AND start<?",
+                [(video_id, target, cue.start, cue.end) for cue, _ in cues],
+            )
+            self._db.executemany(
+                "INSERT OR REPLACE INTO cues VALUES(?,?,?,?,?,?,?)",
+                [(video_id, target, cue.start, cue.end, cue.text, tr, engine) for cue, tr in cues],
+            )
+            translations.reapply(self, video_id, [cue.start for cue, _ in cues], target)
+            self.bump(video_id)
 
-    def cues(self, video_id: str, target: str) -> list[dict]:
+    def cues(self, video_id: str, target: str, start: int = 0, end: int = 1 << 60) -> list[dict]:
         """The whole transcript: finished cues, and plain units where none has been made yet."""
-        done = self.rows(
-            "SELECT start,end,text,tr,engine FROM cues WHERE video_id=? AND target=? ORDER BY start",
+        names = ("start", "end", "text", "tr", "engine")
+        done = self.tuples(
+            "SELECT start,end,text,tr,engine FROM cues WHERE video_id=? AND target=? AND start>=? AND start<? ORDER BY start",
             video_id,
             target,
+            start,
+            end,
         )
-        merged: list[dict] = []
-        index = 0
-        for unit in self.units(video_id):
-            while index < len(done) and done[index]["end"] <= unit.start:
+        units = self.tuples(
+            "SELECT start,end,text FROM units WHERE video_id=? AND start>=? AND start<? ORDER BY start",
+            video_id,
+            start,
+            end,
+        )
+        merged: list[tuple] = []
+        index, count = 0, len(done)
+        for unit in units:
+            while index < count and done[index][1] <= unit[0]:
                 merged.append(done[index])
                 index += 1
-            if index < len(done) and done[index]["start"] <= unit.start:
+            if index < count and done[index][0] <= unit[0]:
                 continue
-            merged.append({"start": unit.start, "end": unit.end, "text": unit.text, "tr": "", "engine": ""})
+            merged.append((*unit, "", ""))
         merged.extend(done[index:])
-        return sorted(merged, key=lambda cue: cue["start"])
+        merged.sort(key=itemgetter(0))
+        return [dict(zip(names, line, strict=True)) for line in merged]
 
     def pending_units(self, video_id: str, target: str, start: int, end: int) -> list[Unit]:
         """Units in a time range that no finished cue covers."""
@@ -295,8 +603,8 @@ class Store:
             Unit(r["start"], r["end"], r["text"])
             for r in self.rows(
                 "SELECT start,end,text FROM units u WHERE video_id=?1 AND start>=?3 AND start<?4"
-                " AND NOT EXISTS(SELECT 1 FROM cues c WHERE c.video_id=?1 AND c.target=?2"
-                "   AND c.start<=u.start AND c.end>u.start) ORDER BY start",
+                " AND COALESCE((SELECT c.end FROM cues c WHERE c.video_id=?1 AND c.target=?2"
+                "   AND c.start<=u.start ORDER BY c.start DESC LIMIT 1),0)<=u.start ORDER BY start",
                 video_id,
                 target,
                 start,
@@ -308,8 +616,10 @@ class Store:
         self.many(
             [
                 ("DELETE FROM units WHERE video_id=?", video_id),
+                ("DELETE FROM word_times WHERE video_id=?", video_id),
                 ("DELETE FROM cues WHERE video_id=?", video_id),
                 ("DELETE FROM heard WHERE video_id=?", video_id),
+                ("DELETE FROM coaching WHERE video_id=?", video_id),
                 ("UPDATE videos SET source='', checked_at=0, rev=rev+1 WHERE id=?", video_id),
             ]
         )

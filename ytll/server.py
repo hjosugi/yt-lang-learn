@@ -16,25 +16,53 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, review
+from . import (
+    __version__,
+    allowance,
+    coach,
+    history,
+    listening,
+    muse,
+    playback,
+    reader,
+    review,
+    search,
+    textindex,
+    timing,
+    translations,
+)
 from .ai import AIError
+from .archive import Archive
 from .db import Store, now
 from .engine import Engine
 from .export import TEXT_FORMATS, default_folder, make_video, safe_name
+from .launch import extension_path
 from .youtube import VIDEO_ID, YouTubeError
+from .youtube import warm as warm_youtube
 
 HOST, PORT = "127.0.0.1", 4820
 EXTENSION = "chrome-extension://elkcooikkihlebjenpklclfkbahikdkh"  # fixed by "key" in extension/manifest.json
 MAX_JSON = 256 * 1024
 MAX_AUDIO = 16000 * 2 * 40  # 40 seconds
 PAGES = {
+    "/icon.png": ("icons/32.png", "image/png"),
+    "/bootstrap.min.css": ("bootstrap.min.css", "text/css; charset=utf-8"),
+    "/bootstrap.LICENSE": ("bootstrap.LICENSE", "text/plain; charset=utf-8"),
+    "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
+    "/scenes.js": ("scenes.js", "text/javascript; charset=utf-8"),
+    "/player.js": ("player.js", "text/javascript; charset=utf-8"),
+    "/reader.js": ("reader.js", "text/javascript; charset=utf-8"),
+    "/phrases.js": ("phrases.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/listen.js": ("listen.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/videos.js": ("videos.js", "text/javascript; charset=utf-8"),
+    "/bootstrap.bundle.min.js": ("bootstrap.bundle.min.js", "text/javascript; charset=utf-8"),
 }
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src https://i.ytimg.com data:; frame-src https://www.youtube-nocookie.com; "
+    "img-src 'self' https://i.ytimg.com data:; media-src blob:; frame-src https://www.youtube-nocookie.com; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
@@ -49,6 +77,8 @@ class App:
         self.exports: list[dict] = []
         self._export_lock = threading.Lock()  # one at a time: they are heavy on disk and network
         self._ids = 0
+        self.archive = Archive(engine)
+        self.coach_lock = threading.Lock()
 
     def start_export(self, video: dict, options: dict) -> dict:
         self._ids += 1
@@ -65,6 +95,8 @@ class App:
                     path = make_video(
                         video, cues, default_folder(), say=lambda m: job.update(message=m), **options
                     )
+                    if not options["section"] and self.store.video(video["id"]):
+                        self.store.remember_media(video["id"], path)
                     job.update(state="done", message="できました", path=str(path))
                 except Exception as error:
                     job.update(state="failed", message=str(error))
@@ -94,6 +126,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - name set by the base class
         pass
 
+    def handle_one_request(self) -> None:
+        # Browsers drop idle keep-alive sockets when closing a tab. The next
+        # request line is read by the base class, outside _dispatch.
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection = True
+
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch("GET")
 
@@ -113,14 +153,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._refuse()
             if method == "GET" and url.path in PAGES:
                 name, kind = PAGES[url.path]
-                body = resources.files(__package__).joinpath("web", name).read_bytes()
+                base = (
+                    extension_path()
+                    if name in ("timing.js", "icons/32.png")
+                    else resources.files(__package__).joinpath("web")
+                )
+                body = base.joinpath(name).read_bytes()
                 return self._send(HTTPStatus.OK, body, kind)
             if self.headers.get("Origin") not in {None, EXTENSION, *own} or not self.headers.get("X-YTLL"):
                 return self._refuse()
             for wanted, pattern, route in ROUTES:
                 found = pattern.fullmatch(url.path)
                 if found and wanted == method:
-                    return self._json(route(self, **found.groupdict()))
+                    result = route(self, **found.groupdict())
+                    if isinstance(result, bytes):
+                        return self._send(HTTPStatus.OK, result, "audio/wav")
+                    return self._json(result)
             self._fail(HTTPStatus.NOT_FOUND, "そのような操作はありません")
         except (BadRequest, YouTubeError, AIError, ValueError) as error:
             self._fail(HTTPStatus.BAD_REQUEST, str(error))
@@ -137,7 +185,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps({"error": message}, ensure_ascii=False).encode(), "application/json")
 
     def _json(self, value) -> None:
-        self._send(HTTPStatus.OK, json.dumps(value, ensure_ascii=False).encode(), "application/json")
+        self._send(
+            HTTPStatus.OK,
+            json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(),
+            "application/json",
+        )
 
     def _send(self, status: int, body: bytes, kind: str) -> None:
         self.send_response(status)
@@ -187,6 +239,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def watch(self, video: str) -> dict:
         body = self._body()
+        if "session" in body:
+            history.snapshot(self.store, video, body)
+            body["watched"] = 0
+            body["playing"] = False
         self.engine.report(
             video,
             whole(body.get("pos")),
@@ -196,7 +252,135 @@ class Handler(BaseHTTPRequestHandler):
             whole(body.get("duration")),
             bool(body.get("playing")),
         )
-        return self.state(video)
+        if body.get("session") or body.get("playing") or body.get("watched"):
+            self.app.archive.enqueue(video)
+        return {"ok": True} if self.query.get("ack") == "1" else self.state(video)
+
+    def add_video(self) -> dict:
+        raw = str(self._body().get("url") or "")
+        if not VIDEO_ID.fullmatch(raw) and not history.takeout_id(raw):
+            raise BadRequest("YouTube の動画 URL か動画 ID を指定してください")
+        video = raw if VIDEO_ID.fullmatch(raw) else history.takeout_id(raw)
+        self.store.touch_video(video)
+        self.store.save_video(video)
+        self.app.archive.enqueue(video)
+        return {"id": video}
+
+    def import_history(self) -> dict:
+        body = self._body()
+        result = history.import_entries(
+            self.store, body.get("entries"), captions=body.get("captions") is True
+        )
+        if result.get("queued"):
+            self.app.archive.wake.set()
+        return result
+
+    def sync(self, video: str) -> dict:
+        accepted = history.snapshot(self.store, video, self._body())
+        self.app.archive.enqueue(video)  # Also repair missing jobs on a retried snapshot.
+        return {"accepted": accepted}
+
+    def retry(self, video: str) -> dict:
+        self._body()
+        self._video(video)
+        self.app.archive.retry(video)
+        return {"ok": True}
+
+    def miss(self, video: str) -> dict:
+        pos = whole(self._body().get("pos"), -1)
+        if not 0 <= pos < 1 << 48:
+            raise BadRequest("再生位置が必要です")
+        return {"id": listening.mark(self.store, video, pos)}
+
+    def muse_usage(self) -> dict:
+        self._body()
+        return allowance.check()
+
+    def lesson(self) -> dict:
+        self._body()
+        data = listening.lesson(self.store)
+        for card in data["cards"]:
+            card["offline"] = bool(card["video_id"] and self.store.media(card["video_id"]))
+            timing.scene(self.store, card)
+        return data | {"muse": muse.packet(data)}
+
+    def explain_lesson(self) -> dict:
+        body = self._body()
+        video = body.get("video")
+        if video is not None:
+            if not isinstance(video, str) or not VIDEO_ID.fullmatch(video):
+                raise BadRequest("動画 ID を確認してください")
+            self._video(video)
+        if not self.app.coach_lock.acquire(blocking=False):
+            raise BadRequest("別の解説を作成中です。しばらくお待ちください")
+        try:
+            return {"prepared": coach.run(self.store, self.engine.ai, video, self.store.settings()["daily"])}
+        finally:
+            self.app.coach_lock.release()
+
+    def update_translation(self, video: str):
+        body = self._body()
+        return translations.edit(self.store, video, body.get("target"), body.get("changes"))
+
+    def explain_passage(self, video: str):
+        body = self._body()
+        if not self.app.coach_lock.acquire(blocking=False):
+            raise BadRequest("別の解説を作成中です。しばらくお待ちください")
+        try:
+            return coach.for_passage(
+                self.store,
+                self.engine.ai,
+                video,
+                whole(body.get("start"), -1),
+                whole(body.get("end"), -1),
+                body.get("phrase", ""),
+                body.get("context"),
+            )
+        finally:
+            self.app.coach_lock.release()
+
+    def grade_lesson(self) -> dict:
+        return {"recorded": muse.apply_scores(self.store, self._body().get("answers"))}
+
+    def practice(self, video: str) -> dict:
+        found = self._video(video)
+        # The reader and the viewing log need the video header, not a new lesson.
+        view = self.query.get("view")
+        cards = [] if view in {"read", "visits"} else listening.video_lesson(self.store, video)
+        for card in cards:
+            timing.scene(self.store, card)
+        return {
+            "video": found,
+            "offline": bool(self.store.media(video)),
+            "cards": cards,
+            "muse": muse.packet(muse.for_video(self.store, video, cards)) if cards else "",
+            "has_captions": bool(self.store.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", video)),
+            "visits": self.store.row("SELECT COUNT(*) AS n FROM watches WHERE video_id=?", video)["n"],
+            "sessions": self.store.rows(
+                "SELECT started_at,last_at,first_pos,last_pos,watched_ms FROM watches WHERE video_id=? "
+                "ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?",
+                video,
+                50 if view == "visits" else 1 if view in {"read", "practice"} else -1,
+                whole(self.query.get("offset")) if view == "visits" else 0,
+            ),
+        }
+
+    def reader(self, video: str):
+        found = self._video(video)
+        return reader.window(
+            self.store,
+            found,
+            self.engine.target(found),
+            query=self.query.get("q", ""),
+            at=whole(self.query.get("at")) if "at" in self.query else None,
+            offset=whole(self.query.get("offset")) if "offset" in self.query else None,
+            raw=self.query.get("mode") == "raw",
+        )
+
+    def clip(self, video: str) -> bytes:
+        self._video(video)
+        body = self._body()
+        return playback.wav(self.store, video, whole(body.get("start")), whole(body.get("end")))
 
     def state(self, video: str) -> dict:
         """Status, and the subtitles only when they changed since revision `rev`."""
@@ -207,9 +391,28 @@ class Handler(BaseHTTPRequestHandler):
             "target": target,
             "video": {k: found[k] for k in ("id", "title", "channel", "duration", "lang", "live", "source")},
             "status": self.engine.status.get(video, {}),
+            "media": bool(self.store.media(video)),
         }
         if self.query.get("rev") != str(found["rev"]):
-            answer["cues"] = self.store.cues(video, target)
+            # A large archive must not send the entire transcript on every refresh.
+            start, end = 0, 1 << 60
+            if "near" in self.query:
+                near = min(1 << 48, whole(self.query["near"]))
+                start, end = max(0, near - 90_000), near + 150_000
+                answer["window"] = [start, end]
+                # Also make the next utterance reachable from a long intro or silent break.
+                # Keep the advertised window local so that a later seek still reloads it.
+                later = self.store.row(
+                    "SELECT start FROM units WHERE video_id=? AND start>=? ORDER BY start LIMIT 1",
+                    video,
+                    near,
+                )
+                if later and later["start"] >= end:
+                    end = later["start"] + 30_000
+                answer["total"] = self.store.row("SELECT count(*) AS n FROM units WHERE video_id=?", video)[
+                    "n"
+                ]
+            answer["cues"] = timing.annotate(self.store, video, self.store.cues(video, target, start, end))
         return answer
 
     def hear(self, video: str) -> dict:
@@ -224,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def complete(self, video: str) -> dict:
         self._body()
+        self.store.touch_video(video)
+        self.store.save_video(video)
         self.engine.want_all(video)
         return {"ok": True}
 
@@ -237,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
         """Forget a video and its history. Saved phrases stay."""
         self._body()
         self._video(video)
-        self.store.run("DELETE FROM videos WHERE id=?", video)
+        self.engine.forget(video)
         return {"ok": True}
 
     def find_phrases(self, video: str) -> dict:
@@ -273,21 +478,53 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.start_export(found, options)
 
     def export_list(self) -> list:
-        return self.app.exports
+        return self.app.exports.copy() + self.app.archive.active()
 
     # ---- history, phrases, review ----------------------------------------------------
 
     def history(self) -> list:
         return self.store.history(self.query.get("q", ""), offset=whole(self.query.get("offset")))
 
-    def phrases(self) -> list:
+    def library(self):
+        items = self.store.history(
+            self.query.get("q", ""),
+            limit=min(200, max(1, whole(self.query.get("limit"), 30))),
+            offset=whole(self.query.get("offset")),
+            scope=self.query.get("scope", "all"),
+            order=self.query.get("order", "recent"),
+        )
+        return {
+            "items": items,
+            "total": items[0]["matches"] if items else 0,
+            "summary": self.store.library_summary(),
+        }
+
+    def scenes(self) -> dict:
+        body = self._body()
+        page = search.scenes(self.store, str(body.get("query") or ""), whole(body.get("offset")))
+        for result in page["scenes"]:
+            timing.scene(self.store, result)
+        return page
+
+    def phrases(self) -> list | dict:
+        if self.query.get("view") == "page":
+            page = self.store.phrase_page(
+                self.query.get("scope", ""), self.query.get("q", ""), whole(self.query.get("offset"))
+            )
+            for item in page["items"]:
+                timing.scene(self.store, item)
+            return page
         sql = "SELECT p.*, v.title FROM phrases p LEFT JOIN videos v ON v.id=p.video_id WHERE 1=1"
         args: list = []
         if self.query.get("video"):
             sql, args = sql + " AND p.video_id=?", [*args, self.query["video"]]
         if self.query.get("learning") in ("0", "1"):
             sql, args = sql + " AND p.learning=?", [*args, int(self.query["learning"])]
-        return self.store.rows(sql + " ORDER BY p.created_at DESC, p.id DESC LIMIT 1000", *args)
+        return self.store.rows(
+            sql + " ORDER BY p.created_at DESC, p.id DESC LIMIT 200 OFFSET ?",
+            *args,
+            whole(self.query.get("offset")),
+        )
 
     def add_phrase(self) -> dict:
         body = self._body()
@@ -328,7 +565,11 @@ class Handler(BaseHTTPRequestHandler):
         return review.answer(self.store, int(phrase), whole(self._body().get("grade"), -1))
 
     def save_settings(self) -> dict:
-        return self.store.update_settings(self._body())
+        body = self._body()
+        settings = self.store.update_settings(body)
+        self.app.archive.wake.set()
+        self.engine.wake()
+        return settings
 
 
 def whole(value, default: int = 0) -> int:
@@ -347,7 +588,21 @@ ROUTES = tuple(
     for method, pattern, route in (
         ("GET", r"/api/ping", Handler.ping),
         ("GET", V, Handler.state),
+        ("GET", r"/api/library", Handler.library),
+        ("POST", r"/api/library", Handler.add_video),
+        ("POST", r"/api/history/import", Handler.import_history),
         ("POST", V + "/watch", Handler.watch),
+        ("POST", V + "/sync", Handler.sync),
+        ("POST", V + "/miss", Handler.miss),
+        ("GET", V + "/practice", Handler.practice),
+        ("GET", V + "/reader", Handler.reader),
+        ("POST", V + "/translation", Handler.update_translation),
+        ("POST", V + "/explain", Handler.explain_passage),
+        ("POST", V + "/clip", Handler.clip),
+        ("POST", r"/api/lesson", Handler.lesson),
+        ("POST", r"/api/lesson/grade", Handler.grade_lesson),
+        ("POST", r"/api/muse/usage", Handler.muse_usage),
+        ("POST", r"/api/lesson/explain", Handler.explain_lesson),
         ("POST", V + "/audio", Handler.hear),
         ("POST", V + "/complete", Handler.complete),
         ("POST", V + "/refresh", Handler.refresh),
@@ -355,8 +610,10 @@ ROUTES = tuple(
         ("POST", V + "/phrases", Handler.find_phrases),
         ("GET", V + "/text", Handler.text_file),
         ("POST", V + "/export", Handler.export),
+        ("POST", V + "/retry", Handler.retry),
         ("GET", r"/api/exports", Handler.export_list),
         ("GET", r"/api/history", Handler.history),
+        ("POST", r"/api/scenes", Handler.scenes),
         ("GET", r"/api/phrases", Handler.phrases),
         ("POST", r"/api/phrases", Handler.add_phrase),
         ("POST", r"/api/phrases/(?P<phrase>\d{1,12})", Handler.edit_phrase),
@@ -372,6 +629,10 @@ def serve(port: int = PORT) -> None:
     engine = Engine(store)
     server = Server(App(store, engine), port)
     engine.start()
+    server.app.archive.start()
+    keeper = textindex.Keeper(store)
+    keeper.start()
+    threading.Thread(target=warm_youtube, daemon=True, name="yt-dlp").start()
     print(f"yt-lang-learn: http://{HOST}:{port}/  (データ: {Path(store.path).parent})", flush=True)
     try:
         server.serve_forever()
@@ -379,4 +640,8 @@ def serve(port: int = PORT) -> None:
         pass
     finally:
         server.server_close()
+        engine.stop.set()
+        server.app.archive.wake.set()
+        keeper.close()
         engine.close()
+        server.app.archive.thread.join(timeout=8)

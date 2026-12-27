@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""今日復習するフレーズを表示する。Hermes の cron から --no-agent で呼ぶので AI のトークンは使わない。
-
-データは `ytll backup` が Google Drive に置いた review.json を読む。出力が空なら Hermes は何も送らない。
-標準ライブラリと rclone だけで動くので、yt-lang-learn を入れていない端末でも使える。
-"""
+"""Show one short, spoiler-free invitation. Run locally, or read an explicit backup."""
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
-
-SOURCE = os.environ.get("YTLL_REVIEW", "gdrive:yt-lang-learn/review.json")
-LIMIT = 8
 
 
 def load(source):
@@ -21,25 +15,31 @@ def load(source):
             return json.load(handle)
     done = subprocess.run(["rclone", "cat", source], capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
-        sys.exit(f"review.json を読めません: {done.stderr.strip()[-200:]}")
+        sys.exit("指定された review.json を読み込めませんでした")
     return json.loads(done.stdout)
 
 
 def message(data, at):
-    due = [card for card in data["cards"] if card["due_at"] <= at]
-    if not due:
+    if "remaining" in data:
+        count = data["remaining"]
+    elif data.get("day", 0) <= at < data.get("until", 0):
+        count = data["today"]
+    else:
+        due = sum(c["due_at"] <= at for c in data["cards"])
+        count = min(data.get("daily", 3), due)
+    if not count:
         return ""
-    lines = [f"今日の復習: {len(due)} 件"]
-    for card in due[:LIMIT]:
-        lines += ["", card["text"], f"  {card['tr']}"]
-        if card.get("video_id"):
-            lines.append(f"  https://youtu.be/{card['video_id']}?t={card['start'] // 1000}")
-    if len(due) > LIMIT:
-        lines += ["", f"ほか {len(due) - LIMIT} 件"]
-    return "\n".join(lines)
+    return f"今日の聞き取り　あと{count}問\nhttp://127.0.0.1:4820/#review\nMuse で復習　ytll study"
 
 
 if __name__ == "__main__":
-    text = message(load(SOURCE), time.time())
+    source = os.environ.get("YTLL_REVIEW")
+    if source:
+        data = load(source)
+    elif shutil.which("ytll"):
+        data = json.loads(subprocess.check_output(["ytll", "muse", "--next"], timeout=60, text=True))
+    else:
+        sys.exit("ytll をインストールするか、YTLL_REVIEW に review.json の場所を指定してください。")
+    text = message(data, time.time())
     if text:
         print(text)

@@ -36,6 +36,16 @@ def base_lang(code: str | None) -> str:
     return (code or "").lower().replace("_", "-").split("-")[0]
 
 
+def target_for(settings, lang):
+    """Translate to the viewer's own language, or the study language for a native video."""
+    return settings["learning"] if base_lang(lang) == base_lang(settings["native"]) else settings["native"]
+
+
+def join_text(pieces, lang: str) -> str:
+    """Reassemble a displayed sentence without inserting spaces in unspaced languages."""
+    return ("" if base_lang(lang) in UNSPACED else " ").join(pieces).strip()
+
+
 def tidy(text: str) -> str:
     return " ".join(re.sub(r"<[^>]+>", "", text).replace("\u200b", "").split())
 

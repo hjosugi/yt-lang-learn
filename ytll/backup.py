@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 
 from .db import Store
+from .listening import lesson
+from .muse import packet
 from .review import export_cards
 
 
@@ -34,8 +36,10 @@ def backup(store: Store, remote: str | None = None) -> str:
     remote = remote or default_remote()
     with tempfile.TemporaryDirectory(prefix="ytll-backup-") as work:
         folder = Path(work)
+        today = lesson(store)
         store.backup_to(folder / "ytll.db")
-        (folder / "review.json").write_text(export_cards(store), encoding="utf-8")
+        (folder / "muse.txt").write_text(packet(today) or "今日の問題はありません", encoding="utf-8")
+        (folder / "review.json").write_text(export_cards(store, today), encoding="utf-8")
         write_phrases(store, folder / "phrases.tsv")
         done = subprocess.run(["rclone", "copy", work, remote], capture_output=True, text=True, timeout=600)
     if done.returncode != 0:

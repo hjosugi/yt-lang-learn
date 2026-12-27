@@ -66,3 +66,73 @@ def test_long_japanese_lines_are_broken_and_nothing_is_lost():
     )
     assert not any(line[0] in "、。ー" for line in lines)
     assert export.wrap("short words", 1000, 38) == "short words"
+
+
+def test_repack_switchable_without_changing_source(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe are needed to test remuxing")
+
+    def subprocess_ff(*args):
+        return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", *args], cwd=tmp_path)
+
+    chat = [{"at": 100, "text": "hello", "likes": 2}]
+    for i, (subtitles, comments) in enumerate([(CUES, chat), (CUES, []), ([], chat)]):
+        (tmp_path / f"{i}.ass").write_text(export.to_ass(subtitles, comments, 3000))
+    src = tmp_path / "fixture.mkv"
+    subprocess_ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=4:d=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=3",
+        "-i",
+        "0.ass",
+        "-i",
+        "1.ass",
+        "-i",
+        "2.ass",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2",
+        "-map",
+        "3",
+        "-map",
+        "4",
+        "-c:v",
+        "ffv1",
+        "-c:a",
+        "pcm_s16le",
+        "-c:s",
+        "copy",
+        "-metadata:s:s:0",
+        "title=字幕とコメント",
+        "-metadata:s:s:1",
+        "title=字幕",
+        "-metadata:s:s:2",
+        "title=コメント",
+        str(src),
+    )
+    before = src.read_bytes()
+    new = export.repack(src, [CUES[0] | {"tr": "新しい訳"}], tmp_path)
+    assert new != src and src.read_bytes() == before
+
+    def read(path, i):
+        return subprocess_ff("-i", str(path), "-map", f"0:s:{i}", "-c", "copy", "-f", "ass", "-").decode()
+
+    assert "新しい訳" in read(new, 0) and "新しい訳" in read(new, 1)
+    assert "hello" in read(new, 0) and "hello" not in read(new, 1)
+    assert read(src, 2) == read(new, 2)
+    assert export.repack(src, CUES, tmp_path) != new
+    with pytest.raises(ValueError):
+        export.repack(src, [], tmp_path)

@@ -11,12 +11,16 @@
   --quiet: light-dark(#595959, #ababab);
   --paper: light-dark(#ffffff, #181818);
   --line: light-dark(#d0d0d0, #444444);
-  --accent: light-dark(#0b57a4, #8ec2ff);
-  --on-accent: light-dark(#ffffff, #10243a);
-  --current: light-dark(#e6effa, #22364d);
+  --accent: light-dark(#b00019, #ff9e9e);
+  --on-accent: light-dark(#ffffff, #310808);
+  --current: light-dark(#fff2f2, #371d23);
   --alert: light-dark(#a11616, #ffa59c);
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; min-width: 0; }
+body, button, a, label { overflow-wrap: anywhere; }
+button, input, select { max-width: 100%; }
+a { color: var(--accent); }
+input[type="checkbox"] { flex: none; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: var(--text-body) / 1.6 system-ui, "Noto Sans CJK JP", sans-serif; }
 h1, h2 { margin: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.4; }

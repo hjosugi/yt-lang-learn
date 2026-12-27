@@ -36,24 +36,52 @@ def _quiet(_message: str) -> None:
     pass
 
 
+# Running the player's JavaScript and listing every stream is most of the wait, and is only needed
+# for pictures. Anything that fails with these options is tried again without them.
+QUICK = {"extractor_args": {"youtube": {"player_skip": ["js"], "skip": ["hls", "dash"]}}}
+
+
+def warm() -> None:
+    """Load yt-dlp ahead of the first video."""
+    import yt_dlp
+
+    yt_dlp.YoutubeDL({"quiet": True}).close()
+
+
 class Look:
     """One look-up of a video. Subtitles are fetched through the same yt-dlp session."""
 
-    def __init__(self, video_id: str) -> None:
-        import yt_dlp
-
+    def __init__(self, video_id: str, thorough: bool = False) -> None:
         ensure_ca_bundle()
         self.id = video_id
-        self._ydl = yt_dlp.YoutubeDL(base_options(_quiet) | {"skip_download": True})
+        self.quick = not thorough
         try:
-            self.info = self._ydl.extract_info(watch_url(video_id), download=False, process=False)
-        except Exception as error:  # yt-dlp raises many shapes of DownloadError
-            raise YouTubeError(f"動画の情報を読めません: {error}") from error
+            self.info = self._read(QUICK if self.quick else {})
+        except Exception:
+            if thorough:
+                raise
+            self.quick = False
+            self.info = self._read({})
         self.manual = {k: v for k, v in (self.info.get("subtitles") or {}).items() if k != "live_chat"}
         self.auto = self.info.get("automatic_captions") or {}
         self.live = self.info.get("live_status") or ""
         self.has_chat = "live_chat" in (self.info.get("subtitles") or {})
         self.lang = base_lang(self.info.get("language")) or self._guess_lang()
+
+    def _read(self, options: dict) -> dict:
+        import yt_dlp
+
+        self._ydl = yt_dlp.YoutubeDL(base_options(_quiet) | {"skip_download": True} | options)
+        # Otherwise a link is built for every caption track, in some 160 languages and seven formats.
+        # An optional optimization. Do not depend on a private yt-dlp attribute for correctness.
+        ie = self._ydl.get_info_extractor("Youtube")
+        if hasattr(ie, "_SUBTITLE_FORMATS"):
+            ie._SUBTITLE_FORMATS = ("json3",)
+        try:
+            return self._ydl.extract_info(watch_url(self.id), download=False, process=False)
+        except Exception as error:  # yt-dlp raises many shapes of DownloadError
+            self._ydl.close()
+            raise YouTubeError(f"動画の情報を読めません: {error}") from error
 
     def _guess_lang(self) -> str:
         """The spoken language: YouTube marks its own recognition of it with '-orig'."""
@@ -95,7 +123,22 @@ class Look:
         except Exception as error:
             raise YouTubeError(f"字幕を取得できません: {error}") from error
         words, word_level = parse_json3(data)
+        self.last_words = words if word_level else []
         return to_units(words, lang) if word_level else lines_to_units(words)
+
+
+AUDIO_FORMATS = ("webm", "m4a", "opus", "ogg", "mp4", "mkv", "mp3", "aac")
+
+
+def cached_audio(video_id: str, folder: Path, *, include_partial=False):
+    """Only files matching the yt-dlp output template in the managed cache."""
+    if not VIDEO_ID.fullmatch(video_id) or folder.is_symlink() or not folder.is_dir():
+        return
+    for ext in AUDIO_FORMATS:
+        for suffix in ("", ".part", ".ytdl", ".part.ytdl") if include_partial else ("",):
+            path = folder / f"{video_id}.{ext}{suffix}"
+            if not path.is_symlink() and path.is_file():
+                yield path
 
 
 def download_audio(video_id: str, folder: Path, progress=None) -> Path:
@@ -103,8 +146,10 @@ def download_audio(video_id: str, folder: Path, progress=None) -> Path:
     import yt_dlp
 
     ensure_ca_bundle()
+    if not VIDEO_ID.fullmatch(video_id) or folder.is_symlink():
+        raise YouTubeError("音声の一時保存先を確認してください")
     folder.mkdir(parents=True, exist_ok=True)
-    done = next((p for p in folder.glob(f"{video_id}.*") if p.suffix != ".part"), None)
+    done = next(cached_audio(video_id, folder), None)
     if done:
         return done
 
@@ -121,15 +166,17 @@ def download_audio(video_id: str, folder: Path, progress=None) -> Path:
         "fragment_retries": 3,
         "updatetime": False,
     }
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            ydl.download([watch_url(video_id)])
-    except Exception as error:
-        raise YouTubeError(f"音声を取得できません: {error}") from error
-    done = next((p for p in folder.glob(f"{video_id}.*") if p.suffix != ".part"), None)
-    if not done:
-        raise YouTubeError("音声ファイルができませんでした")
-    return done
+    for extra in (QUICK, {}):
+        try:
+            with yt_dlp.YoutubeDL(options | extra) as ydl:
+                ydl.download([watch_url(video_id)])
+        except Exception as error:
+            if extra:
+                continue
+            raise YouTubeError(f"音声を取得できません: {error}") from error
+        if done := next(cached_audio(video_id, folder), None):
+            return done
+    raise YouTubeError("音声ファイルができませんでした")
 
 
 def fetch_comments(video_id: str, folder: Path, live_chat: bool, limit: int = 300) -> list[dict]:
@@ -184,14 +231,18 @@ def parse_live_chat(path: Path) -> list[dict]:
         for raw in handle:
             try:
                 action = json.loads(raw)["replayChatItemAction"]
-                item = action["actions"][0]["addChatItemAction"]["item"]["liveChatTextMessageRenderer"]
-                runs = item["message"]["runs"]
                 at = int(action["videoOffsetTimeMsec"])
+                actions = action.get("actions") or []
             except (KeyError, IndexError, ValueError, TypeError):
                 continue
-            text = "".join(run.get("text") or _emoji(run) for run in runs).strip()
-            if text and at >= 0:
-                comments.append({"at": at, "text": text, "likes": 0})
+            for message in actions:
+                try:
+                    item = message["addChatItemAction"]["item"]["liveChatTextMessageRenderer"]
+                    text = "".join(run.get("text") or _emoji(run) for run in item["message"]["runs"]).strip()
+                except (KeyError, AttributeError, TypeError):
+                    continue
+                if text and at >= 0:
+                    comments.append({"at": at, "text": text, "likes": 0})
     return comments
 
 

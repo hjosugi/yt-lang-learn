@@ -51,18 +51,32 @@ class Listener:
         self._lock = threading.Lock()
         self._models: dict = {}
 
+    def _load(self, model: str) -> None:
+        if model not in self._models:
+            from faster_whisper import WhisperModel
+
+            self._models[model] = WhisperModel(
+                model, device="cpu", compute_type="int8", cpu_threads=6,
+                download_root=str(data_dir() / "models"),
+            )  # fmt: skip
+
+    def warm(self, model: str) -> None:
+        """Load a model while the sound is still being fetched. A failure is reported by `words`."""
+        try:
+            with self._lock:
+                self._load(model)
+        except Exception:
+            pass
+
     def words(self, samples, model: str, lang: str = "", scale: float = 1.0) -> tuple[list[Word], str, float]:
         """Words with times in ms from the start of `samples`; `scale` is the playback rate."""
         with self._lock:
-            if model not in self._models:
-                from faster_whisper import WhisperModel
-
-                self._models[model] = WhisperModel(
-                    model, device="cpu", compute_type="int8", cpu_threads=6,
-                    download_root=str(data_dir() / "models"),
-                )  # fmt: skip
+            self._load(model)
             segments, info = self._models[model].transcribe(
                 samples,
+                # One more try when the first makes no sense. The usual five cost up to ten times as
+                # long on music or several voices at once, and found no more words there.
+                temperature=[0.0, 0.4],
                 language=base_lang(lang) or None,
                 beam_size=1,
                 vad_filter=True,

@@ -27,12 +27,13 @@ def due_time(interval: float, at: int) -> int:
     """Again: in 10 minutes. Otherwise from 4 a.m. of the day, so a morning review has them all."""
     if interval <= 0:
         return at + 600
-    day = datetime.fromtimestamp(at) + timedelta(days=round(interval))
+    local = datetime.fromtimestamp(at)
+    day = local + timedelta(days=round(interval) - int(local.hour < 4))
     return int(day.replace(hour=4, minute=0, second=0, microsecond=0).timestamp())
 
 
 def answer(store: Store, phrase_id: int, grade: int) -> dict:
-    if grade not in (AGAIN, GOOD, EASY):
+    if type(grade) is not int or grade not in (AGAIN, GOOD, EASY):
         raise ValueError("grade は 0, 1, 2 のどれかです")
     phrase = store.row("SELECT * FROM phrases WHERE id=?", phrase_id)
     if not phrase:
@@ -71,10 +72,13 @@ def due(store: Store, limit: int = 50, at: int | None = None) -> list[dict]:
     )
 
 
-def export_cards(store: Store) -> str:
+def export_cards(store: Store, today: dict | None = None) -> str:
     """What the reminder script on another machine needs, and nothing more."""
-    cards = store.rows(
-        "SELECT p.text, p.tr, p.note, p.due_at, p.video_id, p.start FROM phrases p"
-        " WHERE p.learning=1 ORDER BY p.due_at"
-    )
-    return json.dumps({"made_at": now(), "cards": cards}, ensure_ascii=False, indent=1)
+    cards = store.rows("SELECT p.due_at FROM phrases p WHERE p.learning=1 ORDER BY p.due_at")
+    data = {"made_at": now(), "cards": cards, "daily": store.settings()["daily"]}
+    if today is not None:
+        until = datetime.fromtimestamp(today["day"]) + timedelta(days=1)
+        data.update(
+            day=today["day"], until=int(until.timestamp()), today=sum(bool(c["text"]) for c in today["cards"])
+        )
+    return json.dumps(data, ensure_ascii=False, indent=1)

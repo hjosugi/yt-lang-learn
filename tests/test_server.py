@@ -63,6 +63,7 @@ def test_the_extension_and_the_page_are_let_in(port):
     assert call(port, "GET", "/api/ping", headers={"X-YTLL": "1", "Origin": EXTENSION})[0] == 200
     status, page = call(port, "GET", "/", headers={})
     assert status == 200 and b"<title>yt-lang-learn" in page
+    assert call(port, "GET", "/icon.png", headers={})[1].startswith(b"\x89PNG")
 
 
 def test_preflight_is_never_granted(port):
@@ -100,3 +101,157 @@ def test_a_phrase_goes_through_review(port):
     assert call(port, "POST", f"/api/review/{made['id']}", {"grade": 1})[1]["interval_days"] == 1
     due = call(port, "GET", "/api/review")[1]
     assert due["count"] == 0 and due["next_at"]
+
+
+def test_new_history_protocol_and_offline_import(port):
+    from ytll.db import now
+
+    t = now()
+    sample = dict(
+        session="example-text-1",
+        seq=2,
+        first=1,
+        pos=4000,
+        total=3200,
+        started=t - 5,
+        at=t,
+        spans=[[800, 4000]],
+        title="hello",
+    )
+    path = f"/api/videos/{VIDEO}"
+    assert call(port, "POST", path + "/sync", sample) == (200, {"accepted": True})
+    assert call(port, "POST", path + "/sync", sample) == (200, {"accepted": False})
+    assert call(port, "POST", path + "/watch", sample | {"playing": True})[0] == 200
+    assert call(port, "GET", "/api/history")[1][0]["times"] == 1
+    assert call(port, "POST", path + "/miss", {"pos": 3300})[0] == 200
+    practice = call(port, "GET", path + "/practice")[1]
+    assert practice["sessions"][0]["watched_ms"] == 3200
+    assert practice["cards"][0]["at"] == 3300 and not practice["offline"]
+    assert call(port, "POST", path + "/clip", {"start": 0, "end": 300})[0] == 400
+    assert call(port, "POST", "/api/scenes", {"query": " "})[0] == 400
+    assert call(port, "POST", "/api/scenes", {"query": "hello"})[1]["scenes"] == []
+    assert call(port, "POST", "/api/lesson", {})[1]["limit"] == 3
+    assert call(port, "POST", "/api/lesson/grade", {"answers": [{"key": "x", "grade": True}]})[0] == 400
+    assert call(port, "POST", "/api/library", {"url": "https://example.org/?v=" + VIDEO})[0] == 400
+    assert (
+        call(
+            port,
+            "POST",
+            "/api/history/import",
+            {"entries": [{"titleUrl": "https://youtu.be/bbbbbbbbbbb", "time": "2023-01-02T02:00:00Z"}]},
+        )[1]["added"]
+        == 1
+    )
+    assert len(call(port, "GET", "/api/history")[1]) == 2
+    assert call(port, "POST", path + "/remove", {})[0] == 200
+    assert not call(port, "POST", "/api/lesson", {})[1]["cards"]
+
+
+def test_takeout_queues_captions_on_request_only(port):
+    request = {"entries": [{"titleUrl": "https://youtu.be/aaaaaaaaaaa", "time": "2021-10-11T17:00:00Z"}]}
+    assert call(port, "POST", "/api/history/import", request)[1]["added"] == 1
+    assert not call(port, "GET", "/api/exports")[1]
+    queued = call(port, "POST", "/api/history/import", request | {"captions": True})[1]
+    assert queued["queued"] == 1 and queued["duplicates"] == 1
+    assert call(port, "GET", "/api/exports")[1][0]["mode"] == "takeout"
+    call(port, "POST", "/api/settings", {"takeout": "off"})
+    assert call(port, "GET", "/api/exports")[1][0]["state"] == "paused"
+
+
+def test_watch_ack_and_partial_caption_interval(port, monkeypatch):
+    from ytll import listening, timing
+    from ytll.text import Unit, Word
+
+    path = f"/api/videos/{VIDEO}"
+    assert call(port, "POST", path + "/watch?ack=1", {"pos": 500, "watched": 400}) == (200, {"ok": True})
+    db = Store()
+    try:
+        db.set_video(VIDEO, lang="en", source="manual:en")
+        db.add_units(
+            VIDEO,
+            [Unit(t, t + 800, word) for t, word in [(386000, "Hey."), (840000, "Wait."), (1140000, "Bye.")]],
+        )
+        timing.save(db, VIDEO, [Word(840000, 840600, "Wait")], "youtube")
+    finally:
+        db.close()
+    first = call(port, "GET", path + "?near=0")[1]
+    assert first["window"] == [0, 150000] and first["total"] == 3
+    assert [c["text"] for c in first["cues"]] == ["Hey."]
+    second = call(port, "GET", path + "?near=840000")[1]
+    assert second["window"] == [750000, 990000]
+    assert second["cues"][0]["words"] == [[840000, 840600, 0, 4]]
+    assert "cues" not in call(port, "GET", path + f"?near=840000&rev={second['rev']}")[1]
+    assert len(call(port, "GET", path)[1]["cues"]) == 3
+
+    def forbidden(*args):
+        pytest.fail("opening a transcript should not generate lesson cards")
+
+    monkeypatch.setattr(listening, "video_lesson", forbidden)
+    for mode in ("read", "visits"):
+        data = call(port, "GET", path + "/practice?view=" + mode)[1]
+        assert data["visits"] == 1 and not data["cards"] and data["muse"] == ""
+    assert call(port, "GET", "/api/library")[1]["summary"]["spent"] == 400
+    assert call(port, "GET", path + "/reader?at=840500")[1]["index"] == 1
+    for script in ("timing", "reader", "player", "phrases", "scenes"):
+        assert call(port, "GET", f"/{script}.js", headers={})[0] == 200
+
+
+def test_phrase_page_is_bounded_searchable_and_keeps_due_dates(port):
+    from urllib.parse import quote
+
+    from ytll.db import now
+
+    base = "/api/phrases"
+    path = base + "?view=page"
+    call(port, "POST", f"/api/videos/{VIDEO}/watch", {"title": "A Stream"})
+    db = Store()
+    try:
+        for i in range(45):
+            db.run(
+                "INSERT INTO phrases(video_id,start,end,text,tr,context,note,learning,due_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                VIDEO,
+                i * 2000,
+                i * 2000 + 1000,
+                f"word {i}",
+                "訳",
+                f"Word {i}?",
+                "100%" if i == 30 else "記録",
+                int(i != 1),
+                now() + 86400 if i < 10 else now() - 86400,
+                now(),
+            )
+    finally:
+        db.close()
+    first = call(port, "GET", path)[1]
+    assert first["counts"] == dict(learning=44, total=45, due=35, waiting=1)
+    assert first["scope"] == "learning" and len(first["items"]) == 20
+    latest = call(port, "GET", path + "&offset=400")[1]
+    assert latest["offset"] == 40 and len(latest["items"]) == 4
+    due = call(port, "GET", path + "&scope=due")[1]
+    assert len(due["items"]) == 20 and all(p["due_at"] <= due["now"] for p in due["items"])
+    match = call(port, "GET", path + "&q=" + quote("100%"))[1]["items"]
+    assert len(match) == 1 and match[0]["text"] == "word 30"
+    assert call(port, "GET", path + "&q=" + quote("sTReaM"))[1]["counts"]["total"] == 45
+    assert call(port, "GET", path + "&scope=waiting")[1]["items"][0]["text"] == "word 1"
+    assert call(port, "GET", path + "&scope=invalid")[0] == 400
+    assert call(port, "GET", path + "&q=" + "q" * 161)[0] == 400
+    assert call(port, "POST", base + f"/{match[0]['id']}", {"note": "試し", "tr": "新しい訳"})[0] == 200
+    saved = call(port, "GET", path + "&q=" + quote("試し"))[1]["items"][0]
+    assert saved["tr"] == "新しい訳" and saved["due_at"] == match[0]["due_at"]
+    assert len(call(port, "GET", base)[1]) == 45
+
+
+def test_browser_closing_between_requests_is_normal():
+    from unittest.mock import Mock
+
+    from ytll.server import Handler
+
+    handler = Handler.__new__(Handler)
+    handler.close_connection = False
+    handler.rfile = Mock()
+    handler.rfile.readline.side_effect = ConnectionResetError("closed while idle")
+    handler.handle_one_request()
+    assert handler.close_connection
+    handler.rfile.readline.side_effect = OSError("unexpected")
+    with pytest.raises(OSError, match="unexpected"):
+        handler.handle_one_request()

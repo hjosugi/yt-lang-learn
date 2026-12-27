@@ -3,19 +3,96 @@
 
 const SERVER = "http://127.0.0.1:4820"
 
-async function api(path, body) {
+async function request(path, body) {
   let response
   try {
     response = await fetch(SERVER + path, {
       method: body === undefined ? "GET" : "POST",
+      signal: AbortSignal.timeout(8000),
       headers: { "X-YTLL": "1", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
     return { error: "サーバーに接続できません。ytll serve を実行してください", offline: true }
   }
+  if (
+    response.ok &&
+    /^\/api\/videos\/[\w-]{11}\/clip$/.test(path) &&
+    response.headers.get("content-type") === "audio/wav"
+  ) {
+    // Chrome's extension messages carry JSON. Encode only this user-requested short clip.
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (!bytes.length || bytes.length > 1_500_000) return { error: "音声の長さを確認してください" }
+    let binary = ""
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    return { value: "data:audio/wav;base64," + btoa(binary) }
+  }
   const value = await response.json().catch(() => null)
-  return response.ok ? { value } : { error: value?.error ?? `サーバーのエラー (${response.status})` }
+  return response.ok && value !== null
+    ? { value }
+    : { error: value?.error ?? `サーバーのエラー (${response.status})` }
+}
+
+// Keep just the latest cumulative snapshot per viewing until the server acknowledges it.
+// tab ids can be reused. Use the per-viewing random id and sequence instead.
+let changes = Promise.resolve()
+let draining = false
+let retryAfter = 0
+
+function ordered(change) {
+  const pending = changes.then(change)
+  changes = pending.catch(() => {})
+  return pending
+}
+
+function acknowledge(key, seq) {
+  return ordered(async () => {
+    const current = (await chrome.storage.local.get(key))[key]
+    if (current && current.seq <= seq) await chrome.storage.local.remove(key)
+  })
+}
+
+async function flushLibrary() {
+  if (draining || Date.now() < retryAfter) return
+  draining = true
+  try {
+    const all = await chrome.storage.local.get(null)
+    for (const [key, item] of Object.entries(all)) {
+      if (!key.startsWith("ytll-pending-")) continue
+      const answer = await request(item.path, item.body)
+      if (answer.offline) break
+      if (!answer.error) await acknowledge(key, item.seq)
+    }
+  } finally {
+    retryAfter = Date.now() + 15000
+    draining = false
+  }
+}
+
+async function api(path, body) {
+  const action = path.match(/^\/api\/videos\/([\w-]{11})\/(watch|miss)(?:\?|$)/)
+  const save = action && (action[2] === "miss" || body?.session)
+  let key, seq
+  if (save) {
+    const [, id, kind] = action
+    key = "ytll-pending-" + (kind === "watch" ? body.session : id + "-" + body.pos)
+    seq = body.seq || 0
+    const syncPath = "/api/videos/" + id + (kind === "watch" ? "/sync" : "/miss")
+    await ordered(async () => {
+      const pending = (await chrome.storage.local.get(key))[key]
+      if (!pending || pending.seq < seq) {
+        await chrome.storage.local.set({ [key]: { path: syncPath, seq, body } })
+      }
+    })
+  }
+  const result = await request(path, body)
+  if (!result.error) {
+    if (save) await acknowledge(key, seq)
+    flushLibrary().catch(() => {})
+  } else if (result.offline && save && action[2] === "miss") {
+    return { value: { queued: true } }
+  }
+  return result
 }
 
 async function tellPage(tabId, on) {
@@ -35,9 +112,9 @@ async function startCapture({ streamId, tabId, videoId }) {
     justification: "再生中の音声から字幕を作るため",
   })
   const answer = await chrome.runtime.sendMessage({ to: "recorder", type: "start", streamId, videoId, tabId })
-  if (answer?.error) {
+  if (!answer?.value) {
     await chrome.offscreen.closeDocument()
-    return answer
+    return answer ?? { error: "録音を開始できませんでした" }
   }
   await chrome.storage.session.set({ capture: { tabId, videoId } })
   await chrome.action.setBadgeText({ text: "録", tabId })
@@ -48,7 +125,10 @@ async function startCapture({ streamId, tabId, videoId }) {
 async function stopCapture() {
   const { capture } = await chrome.storage.session.get("capture")
   await chrome.storage.session.remove("capture")
-  if (await hasRecorder()) await chrome.offscreen.closeDocument()
+  if (await hasRecorder()) {
+    await chrome.runtime.sendMessage({ to: "recorder", type: "finish" }).catch(() => {})
+    await chrome.offscreen.closeDocument()
+  }
   if (capture) {
     await chrome.action.setBadgeText({ text: "", tabId: capture.tabId }).catch(() => {})
     await tellPage(capture.tabId, false)
@@ -60,19 +140,46 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.to !== "worker") return false
   const work = {
     api: () => api(message.path, message.body),
+    sync: async () => {
+      retryAfter = 0
+      await flushLibrary()
+      return { value: true }
+    },
     "capture-start": () => startCapture(message),
     "capture-stop": () => stopCapture(),
     "capture-state": async () => {
       const { capture } = await chrome.storage.session.get("capture")
-      return { value: Boolean(capture && capture.tabId === (message.tabId ?? sender.tab?.id) && (await hasRecorder())) }
+      const value = Boolean(
+        capture && capture.tabId === (message.tabId ?? sender.tab?.id) && (await hasRecorder()),
+      )
+      const info = value
+        ? await chrome.runtime.sendMessage({ to: "recorder", type: "status" }).catch(() => null)
+        : null
+      return { value, status: info?.status || "" }
     },
   }[message.type]
   if (!work) return false
-  work().then(reply, error => reply({ error: String(error?.message ?? error) }))
+  work().then(reply, (error) => reply({ error: String(error?.message ?? error) }))
   return true
 })
 
-chrome.tabs.onRemoved.addListener(async tabId => {
+chrome.runtime.onStartup.addListener(() => flushLibrary().catch(() => {}))
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (!change.url && change.status !== "loading") return
+  const { capture } = await chrome.storage.session.get("capture")
+  if (capture?.tabId !== tabId) return
+  // Stop before placing any subsequent tab's audio into this video's timeline.
+  const url = change.url && new URL(change.url)
+  const id =
+    url && url.hostname === "www.youtube.com"
+      ? url.pathname === "/watch"
+        ? url.searchParams.get("v")
+        : url.pathname.match(/^\/(?:shorts|live)\/([\w-]{11})/)?.[1]
+      : null
+  if (id !== capture.videoId) await stopCapture()
+})
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
   const { capture } = await chrome.storage.session.get("capture")
   if (capture?.tabId === tabId) await stopCapture()
 })
