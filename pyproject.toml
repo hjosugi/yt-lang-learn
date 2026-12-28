@@ -1,6 +1,6 @@
 [project]
 name = "yt-lang-learn"
-version = "0.2.0"
+version = "0.3.0"
 description = "YouTube を2言語字幕で見て、フレーズを残し、復習する (ローカルサーバー + Chrome 拡張)"
 readme = "README.md"
 license = "0BSD"
@@ -12,6 +12,7 @@ dependencies = [
     "sentencepiece>=0.2.1",
     "ctranslate2>=4.5",
     "mcp>=1.25,<2",
+    "sherpa-onnx>=2",
 ]
 
 [project.scripts]

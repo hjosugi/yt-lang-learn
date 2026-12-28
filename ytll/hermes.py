@@ -1,0 +1,98 @@
+"""Hermes Agent: let it read the phrase book, and send phrases to a chat it is connected to."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .db import Store
+
+SKILLS = Path(__file__).resolve().parent.parent / ".agents" / "skills"
+TARGET = re.compile(r"[a-z][a-z_-]{1,20}(?::[^\s:]{1,60}){0,2}")
+MOST = 20
+
+
+def installed() -> bool:
+    return bool(shutil.which("hermes"))
+
+
+def _program() -> str:
+    found = shutil.which("hermes")
+    if not found:
+        raise ValueError("Hermes Agent が見つかりません。インストールしてからもう一度試してください")
+    return found
+
+
+def scene_url(phrase: dict) -> str:
+    if not phrase["video_id"]:
+        return ""
+    return f"https://youtu.be/{phrase['video_id']}?t={max(0, phrase['start'] // 1000 - 1)}"
+
+
+def message(rows: list[dict]) -> str:
+    parts = []
+    for row in rows:
+        parts.append("\n".join(filter(None, (row["text"], row["tr"], row["note"], scene_url(row)))))
+    return "\n\n".join(parts)
+
+
+def pick(store: Store, ids: list) -> list[dict]:
+    if not isinstance(ids, list) or not 1 <= len(ids) <= MOST or any(type(i) is not int for i in ids):
+        raise ValueError(f"送るフレーズを1～{MOST}件選んでください")
+    marks = ",".join("?" * len(ids))
+    return store.rows(f"SELECT * FROM phrases WHERE id IN ({marks}) ORDER BY due_at,id", *ids)
+
+
+def send(rows: list[dict], to: str) -> int:
+    """`hermes send` delivers the text as it is. No model reads it."""
+    if not TARGET.fullmatch(to):
+        raise ValueError("送り先は telegram や telegram:チャットID の形で指定してください")
+    if not rows:
+        raise ValueError("送るフレーズがありません")
+    try:
+        done = subprocess.run(
+            [_program(), "send", "--to", to, "--quiet", "--file", "-"],
+            input=message(rows),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Hermes が60秒以内に答えませんでした") from error
+    if done.returncode:
+        detail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        raise ValueError(f"Hermes から送れませんでした: {detail}")
+    return len(rows)
+
+
+def setup(say=print) -> None:
+    """Register the phrase book with Hermes on this machine: tools over MCP, and how to use them."""
+    program = _program()
+    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    for skill in ("ytll-listen", "ytll-phrases"):
+        folder = home / "skills" / skill
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SKILLS / skill / "SKILL.md", folder / "SKILL.md")
+        say(f"スキル　{folder}")
+    if _registered(program):
+        say("MCP　登録済み")
+        return
+    done = subprocess.run(
+        [program, "mcp", "add", "ytll", "--command", sys.executable, "--args", "-m", "ytll", "mcp"],
+        input="y\n",
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    if done.returncode or not _registered(program):
+        raise ValueError(f"Hermes に登録できませんでした: {(done.stderr or done.stdout).strip()[-300:]}")
+    say("MCP　ytll を登録しました")
+
+
+def _registered(program: str) -> bool:
+    listed = subprocess.run([program, "mcp", "list"], capture_output=True, text=True, timeout=60)
+    return bool(re.search(r"^\W*ytll\s", listed.stdout, re.M))

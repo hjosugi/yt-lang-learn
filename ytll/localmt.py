@@ -41,23 +41,31 @@ def _verified(path: Path, digest: str) -> bool:
         return hashlib.file_digest(stream, "sha256").hexdigest() == digest
 
 
+def download(url: str, path: Path, digest: str) -> Path:
+    """Fetch one model file, unless the same file is already there."""
+    if _verified(path, digest):
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        dest = Path(temp) / path.name
+        with urlopen(url, timeout=60) as response, dest.open("wb") as handle:
+            while chunk := response.read(1024 * 1024):
+                handle.write(chunk)
+        if not _verified(dest, digest):
+            raise AIError(f"モデルの照合に失敗しました ({path.name})")
+        dest.replace(path)
+    return path
+
+
+def installed() -> bool:
+    return all((model_dir() / name).is_file() for name in FILES)
+
+
 def install() -> Path:
     folder = model_dir()
     with _lock:
-        folder.mkdir(parents=True, exist_ok=True)
         for name, digest in FILES.items():
-            path = folder / name
-            if _verified(path, digest):
-                continue
-            url = f"https://huggingface.co/{MODEL}/resolve/{REVISION}/{name}"
-            with tempfile.TemporaryDirectory(dir=folder) as temp:
-                dest = Path(temp) / name
-                with urlopen(url, timeout=60) as response, dest.open("wb") as handle:
-                    while chunk := response.read(1024 * 1024):
-                        handle.write(chunk)
-                if not _verified(dest, digest):
-                    raise AIError(f"翻訳モデルの照合に失敗しました ({name})")
-                dest.replace(path)
+            download(f"https://huggingface.co/{MODEL}/resolve/{REVISION}/{name}", folder / name, digest)
     return folder
 
 
@@ -74,7 +82,7 @@ class Japanese:
         if self.model is not None or self._loading.locked():
             return
         try:
-            if all((model_dir() / name).is_file() for name in FILES):
+            if installed():
                 self._load()
         except Exception:
             pass

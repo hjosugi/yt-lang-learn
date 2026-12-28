@@ -19,6 +19,9 @@ ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Re
 # larger batches; Claude Code with a replaced system prompt spends under 1k.
 BATCH = {"local": 32, "muse": 60, "claude": 60, "codex": 160, "hermes": 80}
 TIMEOUT = 240
+# A better model reads the same request. The effort stays low: subtitles have to keep up with playback.
+CLAUDE = {"fast": ("haiku", None), "high": ("sonnet", "low"), "best": ("opus", "low")}
+EFFORT = {"fast": "low", "high": "medium", "best": "high"}  # Codex and Muse Code keep their own model
 COOL_DOWN = 10 * 60  # seconds a CLI is skipped after it failed (not logged in, limit reached, ...)
 
 SYSTEM = (
@@ -61,8 +64,9 @@ class MuseBusy(AIError):
         super().__init__(status["message"])
 
 
-def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None]:
+def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input."""
+    model, effort = CLAUDE[level]
     if provider == "muse":
         # Large transcripts should never appear in the process listing.
         return [
@@ -82,7 +86,7 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
             "--max-model-steps",
             "1",
             "--reasoning-effort",
-            "low",
+            EFFORT[level],
             "--prompt-file",
             str(Path(cwd) / "request.txt"),
         ], None
@@ -91,7 +95,8 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
             "claude",
             "-p",
             "--model",
-            "haiku",
+            model,
+            *(("--effort", effort) if effort else ()),
             "--tools",
             "",
             "--strict-mcp-config",
@@ -116,7 +121,7 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
             "--web-search",
             "disabled",
             "-c",
-            "model_reasoning_effort=low",
+            f"model_reasoning_effort={EFFORT[level]}",
             "-o",
             f"{cwd}/answer.txt",
             "-",
@@ -126,13 +131,13 @@ def command(provider: str, prompt: str, cwd: str) -> tuple[list[str], str | None
     raise AIError(f"unknown provider: {provider}")
 
 
-def run_cli(provider: str, prompt: str, timeout: int = TIMEOUT) -> str:
+def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT) -> str:
     if provider == "muse":
         status = allowance.check()
         if status["busy"]:
             raise MuseBusy(status)
     with tempfile.TemporaryDirectory(prefix="ytll-ai-") as cwd:
-        args, stdin = command(provider, prompt, cwd)
+        args, stdin = command(provider, prompt, cwd, level)
         if provider == "muse":
             (Path(cwd) / "request.txt").write_text(SYSTEM + "\n\n" + prompt, encoding="utf-8")
         try:
@@ -182,8 +187,8 @@ def read_json(answer: str) -> dict:
 class AI:
     """Picks a CLI, and moves on to the next one when it fails."""
 
-    def __init__(self, runner=run_cli) -> None:
-        self._run = runner
+    def __init__(self, runner=None) -> None:
+        self._run = (lambda provider, prompt, _level: runner(provider, prompt)) if runner else run_cli
         self._rest_until: dict[str, float] = {}
         self._busy = None
         self._lock = threading.Lock()
@@ -198,7 +203,7 @@ class AI:
         with self._lock:
             return [name for name in installed if self._rest_until.get(name, 0) < time.monotonic()]
 
-    def ask(self, choice: str, prompt_for, check):
+    def ask(self, choice: str, prompt_for, check, level: str = "fast"):
         """prompt_for(provider) -> prompt; check(dict) -> result, raising AIError if unusable."""
         if choice == "local":
             raise AIError("端末内翻訳では AI エージェントを呼び出しません")
@@ -208,7 +213,7 @@ class AI:
         for provider in self.candidates(choice):
             prompt = prompt_for(provider)
             try:
-                answer = self._run(provider, prompt)
+                answer = self._run(provider, prompt, level)
             except MuseBusy as error:
                 with self._lock:
                     self._busy = error.status
@@ -231,19 +236,43 @@ class AI:
 # ---- subtitles: correct, merge into sentences, translate ----------------------------------
 
 
+STYLE = {
+    "ja": (
+        "Japanese style: write what a Japanese speaker would really say in that situation, as professional "
+        "subtitles do. Drop pronouns such as 私 and あなた unless they are needed. Keep one speech level per "
+        "speaker, casual for casual talk. Give idioms, slang and phrasal verbs their meaning, never word by "
+        "word. Use the established Japanese form of names, games and memes.\n"
+    )
+}
+
+
 def cue_prompt(
-    units: list[Unit], before: list[str], after: list[str], lang: str, target: str, open_end: bool = False
+    units: list[Unit],
+    before: list[str],
+    after: list[str],
+    lang: str,
+    target: str,
+    open_end: bool = False,
+    turns=frozenset(),
+    about: str = "",
+    earlier: tuple[tuple[str, str], ...] = (),
 ) -> str:
     limit = 45 if base_lang(lang) in UNSPACED else 90
     data = {
+        **({"video": about} if about else {}),
+        **({"already_translated": earlier} if earlier else {}),
         "context_before": before,
-        "lines": [[index, unit.text] for index, unit in enumerate(units)],
+        "lines": [
+            [index, unit.text, *(["new speaker"] if unit.start in turns else [])]
+            for index, unit in enumerate(units)
+        ],
         "context_after": after,
     }
     return (
         f"The lines are consecutive {lang_name(lang)} subtitles, often from speech recognition.\n"
         "1. Join neighbouring lines so that each result is one sentence or natural clause, "
-        f"at most about {limit} characters. Never reorder. Every line number belongs to exactly one result.\n"
+        f"at most about {limit} characters. Never reorder. Every line number belongs to exactly one result. "
+        'A line marked "new speaker" always begins a new result.\n'
         "2. Fix punctuation, capitals and obvious recognition mistakes. Keep the speaker's wording, "
         "slang and fillers that carry meaning. Do not paraphrase or censor.\n"
         + (
@@ -252,9 +281,11 @@ def cue_prompt(
             if open_end
             else ""
         )
-        + f"3. Translate each result into natural spoken {lang_name(target)}, using the context lines "
-        "(do not output the context lines).\n"
-        'Answer: {"c":[[first_line,last_line,"corrected text","translation"],...]}\n\n'
+        + "3. Read the whole passage first and work out who is talking, about what, and in which mood. Then "
+        f"translate each result into natural spoken {lang_name(target)}. Use the context lines without "
+        "putting them in the answer, and stay consistent with already_translated.\n"
+        + STYLE.get(base_lang(target), "")
+        + 'Answer: {"c":[[first_line,last_line,"corrected text","translation"],...]}\n\n'
         + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     )
 

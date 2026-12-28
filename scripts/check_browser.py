@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
-from ytll import allowance, timing
+from ytll import allowance, timing, turns
 from ytll.ai import AI
 from ytll.db import Store, now
 from ytll.engine import Engine
@@ -52,8 +54,69 @@ def seed(store, vid, source, path):
         )
 
 
-def run(work):
+def talk(store, vid):
+    """A fast conversation of three people, as in a game: turns, voices and a danmaku-like overlap."""
+    store.touch_video(vid, "話者の見本", "テスト用チャンネル", 28)
+    store.set_video(vid, lang="en", source="auto:en", checked_at=now())
+    lines = [
+        (0, 1800, "Wait, did you see that?", "待って、今の見た？", 1),
+        (1800, 2400, "No.", "いや。", 2),
+        (2400, 3000, "Oh, he lagged.", "あ、ラグったな。", 3),
+        (3000, 6500, "I would like to know", "私が知りたいのは、", 1),
+        (6500, 9000, "what is behind that door.", "あのドアの向こうに何があるかだ。", 1),
+        (9000, 12000, "Then open it, I will be right behind you.", "じゃあ開けて。すぐ後ろにいるから。", 2),
+    ]
+    units = [Unit(a, b, text) for a, b, text, _, _ in lines]
+    store.add_units(vid, units)
+    store.add_cues(vid, "ja", [(u, line[3]) for u, line in zip(units, lines, strict=True)], "claude:high")
+    turns.save(store, vid, [1800, 2400, 3000, 9000])
+    for number in (1, 2, 3):
+        store.run(
+            "INSERT INTO speakers(video_id,id,print,heard_ms) VALUES(?,?,x'00000000',5000)", vid, number
+        )
+    for start, end, _, _, number in lines:
+        store.run("INSERT INTO voices VALUES(?,?,?,?)", vid, start, end, number)
+    store.bump(vid)
+
+
+def look(work):
+    """The appearance of the subtitles, the places of the list, and the themes."""
     os.environ["YTLL_HOME"] = str(work)
+    store = Store()
+    store.update_settings({"ai": "off", "asr": "off", "speakers": "off"})
+    talk(store, VID)
+    sample(work)
+    with serving(store, Engine(store), work) as port:
+        node("browser-look.cjs", port, work)
+        assert store.settings()["history_skip"] == "en"
+        assert store.settings()["theme"] == "dark"
+        assert store.settings()["ai"] == "auto" and store.settings()["ai_quality"] == "best"
+        assert [p["text"] for p in store.rows("SELECT text FROM phrases")] == ["No."]
+        assert store.row("SELECT name FROM speakers WHERE id=2")["name"] == "Bob"
+    store.close()
+
+
+@contextmanager
+def serving(store, engine, work):
+    server = Server(App(store, engine), 0)
+    port = server.server_address[1]
+    extension = shutil.copytree(ROOT / "extension", work / "extension")
+    for item in extension.glob("*"):
+        if item.suffix in {".js", ".json", ".html"}:
+            item.write_text(item.read_text().replace("127.0.0.1:4820", f"127.0.0.1:{port}"))
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        yield port
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def node(script, port, work):
+    subprocess.run(["node", str(ROOT / "tests" / script), str(port), str(work)], check=True, timeout=180)
+
+
+def sample(work):
     media = work / "sample.webm"
     subprocess.run(
         [
@@ -79,6 +142,12 @@ def run(work):
         ],
         check=True,
     )
+    return media
+
+
+def flow(work):
+    os.environ["YTLL_HOME"] = str(work)
+    media = sample(work)
     store = Store()
     store.update_settings({"ai": "off", "asr": "off"})
     seed(store, VID, "You know, let's go.", media)
@@ -93,17 +162,8 @@ def run(work):
 
     engine.ai = AI(mock_agent)
     allowance.check = lambda: {"busy": True, "message": "見本　再開予定 10:00"}
-    server = Server(App(store, engine), 0)
-    port = server.server_address[1]
-    extension = shutil.copytree(ROOT / "extension", work / "extension")
-    for item in extension.glob("*"):
-        if item.suffix in {".js", ".json", ".html"}:
-            item.write_text(item.read_text().replace("127.0.0.1:4820", f"127.0.0.1:{port}"))
-    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-    try:
-        subprocess.run(
-            ["node", str(ROOT / "tests" / "browser.cjs"), str(port), str(work)], check=True, timeout=180
-        )
+    with serving(store, engine, work) as port:
+        node("browser.cjs", port, work)
         assert explanations == ["muse"]
         assert len(store.history()) == 3
         assert store.history()[-1]["id"] == "abcde123456"
@@ -116,13 +176,17 @@ def run(work):
         assert store.row("SELECT pos FROM misses WHERE video_id=?", "abcde123456")["pos"] == 12700
         assert len(store.rows("SELECT * FROM reviews")) >= 1
         assert store.row("SELECT MAX(watched_ms) AS spent FROM watches")["spent"] < 60000
-    finally:
-        server.shutdown()
-        server.server_close()
-        store.close()
+    store.close()
 
+
+PARTS = {"flow": flow, "look": look}
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as scratch:
-        run(Path(scratch))
-    print("Browser database checks OK")
+    # Each part has its own database, server and browser profile, so they run side by side.
+    if len(sys.argv) > 1:
+        with tempfile.TemporaryDirectory() as scratch:
+            PARTS[sys.argv[1]](Path(scratch))
+        print(f"Browser and database checks OK: {sys.argv[1]}")
+    else:
+        started = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
+        sys.exit(max(process.wait() for process in started))

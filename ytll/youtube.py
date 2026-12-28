@@ -9,7 +9,7 @@ from pathlib import Path
 from ytcli.download.client import base_options, ensure_ca_bundle
 from ytcli.subtitles.languages import best_match
 
-from .text import Unit, base_lang, lines_to_units, parse_json3, to_units
+from .text import Unit, base_lang, lines_to_units, mark_turns, parse_json3, to_units
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 ID_IN_URL = re.compile(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})")
@@ -123,8 +123,9 @@ class Look:
         except Exception as error:
             raise YouTubeError(f"字幕を取得できません: {error}") from error
         words, word_level = parse_json3(data)
+        words, self.last_turns = mark_turns(words)
         self.last_words = words if word_level else []
-        return to_units(words, lang) if word_level else lines_to_units(words)
+        return to_units(words, lang, turns=self.last_turns) if word_level else lines_to_units(words)
 
 
 AUDIO_FORMATS = ("webm", "m4a", "opus", "ogg", "mp4", "mkv", "mp3", "aac")

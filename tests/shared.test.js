@@ -65,3 +65,60 @@ test("joining carries real word offsets across emoji, spaces and CJK", () => {
   )[0]
   assert.deepEqual(japanese.words, [[210, 600, 1, 3]])
 })
+
+test("a sentence is one subtitle, and nobody finishes another person's", () => {
+  const texts = (cues) => ytllGroup(cues, "sense").map((group) => group.text)
+  assert.deepEqual(
+    texts([cue(0, 900, "I would like"), cue(900, 1800, "to go."), cue(1800, 2900, "But it is getting late.")]),
+    ["I would like to go.", "But it is getting late."],
+  )
+  assert.deepEqual(texts([cue(0, 400, "Yeah."), cue(500, 900, "Right.")]), ["Yeah. Right."])
+  assert.deepEqual(texts([cue(0, 400, "I think"), { ...cue(400, 900, "no way"), turn: true }]), [
+    "I think",
+    "no way",
+  ])
+  const voices = ytllGroup(
+    [
+      { ...cue(0, 400, "I think"), speaker: 1 },
+      { ...cue(400, 700, "it is"), speaker: 1 },
+      { ...cue(700, 900, "no"), speaker: 2 },
+    ],
+    "long",
+  )
+  assert.deepEqual(
+    voices.map((group) => [group.text, group.speaker, group.turn]),
+    [
+      ["I think it is", 1, true],
+      ["no", 2, true],
+    ],
+  )
+})
+
+test("a short answer stays until it was read, a normal one leaves on time", () => {
+  const { ytllVisible } = require("../extension/shared.js")
+  const cues = [cue(0, 3000, "Long before that."), cue(3000, 3400, "No."), cue(3400, 6000, "He lagged again.")]
+  const at = (ms, late) => ytllVisible(cues, ms, { count: 1, linger: 1.5 }, late).map((c) => c.start)
+  assert.deepEqual(at(3100), [3000])
+  assert.deepEqual(at(3600), [3000, 3400])
+  assert.deepEqual(at(4800), [3400])
+  assert.deepEqual(at(7600), [])
+  assert.deepEqual(at(12000, true), [3400])
+})
+
+test("settings of an older version keep their meaning", () => {
+  const { ytllSettings } = require("../extension/shared.js")
+  const old = ytllSettings({ show: "source", highlight: true, length: "long" })
+  assert.deepEqual([old.source, old.target, old.highlight, old.length], [true, false, "fill", "long"])
+  assert.equal(ytllSettings({ highlight: false }).highlight, "none")
+  assert.equal("show" in old, false)
+  assert.equal(ytllSettings(undefined).length, "sense")
+})
+
+test("every voice can be read on both grounds", () => {
+  const { COLORS } = require("../extension/voices.js")
+  const { contrast } = require("../extension/caption.js")
+  for (const [light, dark] of COLORS) {
+    assert.ok(contrast(light, "#ffffff") >= 4.5 && contrast(light, "#fff2f2") >= 4.5, light)
+    assert.ok(contrast(dark, "#080808") >= 4.5 && contrast(dark, "#371d23") >= 4.5, dark)
+  }
+})

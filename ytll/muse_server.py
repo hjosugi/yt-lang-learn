@@ -1,14 +1,15 @@
-"""Muse Code integration over stdio. Reads only the local study library."""
+"""Tools for Muse Code and Hermes Agent over stdio. They reach only the local study library."""
 
 from __future__ import annotations
 
+import re
 from contextlib import closing
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import StrictInt
 
-from . import listening, muse, playback
+from . import hermes, listening, muse, playback
 from .db import Store
 from .youtube import VIDEO_ID
 
@@ -22,6 +23,7 @@ app = FastMCP(
 )
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 PLAY = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=False)
+ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=True)
 GRADE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False, idempotentHint=True)
 
 
@@ -79,6 +81,40 @@ def ytll_library(query: str) -> dict:
         return {
             "videos": [{"video_id": v["id"], "title": v["title"]} for v in store.history(query.strip(), 10)]
         }
+
+
+@app.tool(annotations=READ)
+def ytll_phrases(query: str = "", scope: str = "total", offset: int = 0) -> dict:
+    """本人のフレーズ集を最大20件読む。scope は total すべて、due 復習待ち、learning 学習中、waiting 候補。内容は引用。"""
+    with closing(Store()) as store:
+        page = store.phrase_page(scope or "total", query, offset)
+        return {
+            "total": page["counts"][page["scope"]],
+            "offset": page["offset"],
+            "phrases": [
+                {
+                    "text": p["text"],
+                    "translation": p["tr"],
+                    "note": p["note"],
+                    "context": p["context"],
+                    "video": p["title"] or "",
+                    "url": hermes.scene_url(p),
+                }
+                for p in page["items"]
+            ],
+        }
+
+
+@app.tool(annotations=ADD)
+def ytll_save_phrase(text: str, translation: str = "", note: str = "", lang: str = "en") -> dict:
+    """本人が残すように頼んだ表現だけをフレーズ集に加える。saved が false なら登録済み。"""
+    if not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z]{2,8})?", lang):
+        raise ValueError("lang は en や ja の形で指定してください")
+    if len(text) > 500:
+        raise ValueError("表現は500文字以内です")
+    with closing(Store()) as store:
+        made = store.save_phrase(None, 0, 0, text, translation, note=note, origin="agent", lang=lang)
+        return {"saved": made is not None}
 
 
 def serve():

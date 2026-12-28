@@ -41,13 +41,29 @@ def test_muse_session(tmp_path, monkeypatch):
             async with stdio_client(server) as streams, ClientSession(*streams) as client:
                 await client.initialize()
                 names = {t.name: t.annotations for t in (await client.list_tools()).tools}
-                assert set(names) == {"ytll_next", "ytll_play", "ytll_answer", "ytll_grade", "ytll_library"}
+                assert set(names) == {
+                    "ytll_next",
+                    "ytll_play",
+                    "ytll_answer",
+                    "ytll_grade",
+                    "ytll_library",
+                    "ytll_phrases",
+                    "ytll_save_phrase",
+                }
                 assert names["ytll_answer"].readOnlyHint and not names["ytll_grade"].readOnlyHint
 
                 async def ok(name, **args):
                     value = await client.call_tool(name, args)
                     assert not value.isError, value.content
                     return value.structuredContent or json.loads(value.content[0].text)
+
+                saved = {"text": "no shot", "translation": "ありえない"}
+                assert await ok("ytll_save_phrase", **saved) == {"saved": True}
+                assert await ok("ytll_save_phrase", **saved) == {"saved": False}
+                found = await ok("ytll_phrases", query="ありえ")
+                assert found["total"] == 1 and found["phrases"][0]["text"] == "no shot"
+                assert (await client.call_tool("ytll_phrases", {"scope": "secret"})).isError
+                store.run("DELETE FROM phrases")  # the lesson below has its own
 
                 assert (await ok("ytll_library", query="Sample"))["videos"] == [
                     {"video_id": VID, "title": "Sample"}

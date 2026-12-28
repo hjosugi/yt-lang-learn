@@ -245,7 +245,9 @@ def test_what_is_being_said_is_translated_first(store, engine):
     settings = store.settings() | {"ai": "local"}
     batch = engine.next_batch(video, Viewing(pos=100_000), settings, 32)
     assert batch[0].end > 100_000 and len(batch) <= 6
-    store.add_cues(VIDEO, "ja", [(u, "x") for u in store.units(VIDEO, 100_000 - 5000, 121_000)], "local")
+    store.add_cues(
+        VIDEO, "ja", [(u, "x") for u in store.units(VIDEO, 100_000 - 5000, 121_000)], "local:sentence"
+    )
     batch = engine.next_batch(video, Viewing(pos=100_000), settings, 32)
     assert batch[0].start < 100_000  # then what was just said, and what comes next
 
@@ -345,3 +347,52 @@ def test_model_warmup_does_not_install_files_for_an_unknown_language(store, monk
     monkeypatch.setattr(translator, "_load", lambda: pytest.fail("must not run installer"))
     translator.warm()
     assert not localmt.model_dir().exists()
+
+
+def test_an_agent_replaces_the_local_draft_but_never_the_reverse(store, engine, monkeypatch):
+    video = ready(store, units=12)
+    monkeypatch.setattr("ytll.localmt.installed", lambda: True)
+    monkeypatch.setattr(engine.japanese, "translate", lambda units: [(u, "下書き") for u in units])
+    store.update_settings({"ai": "auto", "ai_quality": "high"})
+    engine.views[VIDEO] = Viewing(pos=0, seen=float("inf"))
+    while engine._draft_next():
+        pass
+    assert {c["engine"] for c in store.cues(VIDEO, "ja")} == {"local:sentence"}
+    batch = engine.next_batch(video, Viewing(pos=0), store.settings(), 60)
+    assert len(batch) == 12  # drafts still wait for the agent
+    engine.translate(video, batch, "auto")
+    assert {c["engine"] for c in store.cues(VIDEO, "ja")} == {"claude:high"}
+    engine._translate_here(video, batch)  # a slow draft that arrives last
+    assert {c["engine"] for c in store.cues(VIDEO, "ja")} == {"claude:high"}
+    assert engine.next_batch(video, Viewing(pos=0), store.settings(), 60) is None
+    assert "ai" not in engine.status.get(VIDEO, {})  # nothing to say while it works
+
+
+def test_half_a_sentence_waits_for_its_end(store, engine, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        engine.japanese, "translate", lambda units: seen.extend(units) or [(u, "訳") for u in units]
+    )
+    store.touch_video(VIDEO, "Title", "Channel", 600)
+    store.set_video(VIDEO, source="auto:en", lang="en", checked_at=1)
+    parts = ["That is fine.", "I would like", "to know why."]
+    store.add_units(VIDEO, [Unit(i * 1000, i * 1000 + 1000, text) for i, text in enumerate(parts)])
+    units = store.units(VIDEO)
+    engine._translate_here(store.video(VIDEO), units[:2])
+    assert [u.text for u in seen] == ["That is fine."]
+    engine._translate_here(store.video(VIDEO), units[1:])
+    assert seen[-1].text == "I would like to know why."
+    assert [(c["start"], c["end"]) for c in store.cues(VIDEO, "ja")] == [(0, 1000), (1000, 3000)]
+
+
+def test_voices_are_told_apart_from_the_playhead_on(store, engine, monkeypatch):
+    video = ready(store)
+    settings = store.settings()
+    view = Viewing(pos=125_000)
+    slots = []
+    while (slot := engine.next_voice_slot(video, view, settings)) is not None:
+        slots.append(slot)
+        store.run("INSERT INTO voiced VALUES(?,?)", VIDEO, slot)
+    assert slots == [2, 3, 4, 5, 6, 7]  # the minute being watched, and five ahead
+    store.set_video(VIDEO, live="is_live")
+    assert engine.next_voice_slot(store.video(VIDEO), Viewing(pos=0), settings) is None

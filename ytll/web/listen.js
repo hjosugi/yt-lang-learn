@@ -149,8 +149,8 @@ function question(card, finish, preferences) {
           ? "文の訳（編集済み）　"
           : card.engine === "youtube"
             ? "文の訳　"
-            : card.engine === "muse"
-              ? "文の訳（Muse）　"
+            : /^(claude|codex|muse|hermes)/.test(card.engine)
+              ? "文の訳（AI）　"
               : "文の自動訳　") + card.translation,
       ),
     )

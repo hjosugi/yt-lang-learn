@@ -1,7 +1,12 @@
 "use strict"
 const $ = (id) => document.getElementById(id)
-const form = $("form")
-let settings = { ...YTLL_DEFAULTS }
+// left and inside are frames on YouTube's page, tab stands alone for the tab given by its number.
+const params = new URLSearchParams(location.search)
+const place = params.get("place") ?? (params.has("tab") ? "tab" : "side")
+document.documentElement.dataset.place = place
+let settings = ytllSettings()
+let names = {}
+let windowId = null
 let tabId = null
 let videoId = null
 let captionKey = null
@@ -19,46 +24,88 @@ const query = () => $("query").value.trim()
 
 function say(text, alert = false) {
   if ($("status").textContent !== text) $("status").textContent = text
-  $("status").classList.toggle("alert", alert)
+  $("status").classList.toggle("alert-text", alert)
+}
+
+function make(tag, name, text = "") {
+  const node = document.createElement(tag)
+  node.className = name
+  node.textContent = text
+  if (tag === "button") node.type = "button"
+  return node
+}
+
+function seek(ms) {
+  chrome.tabs
+    .sendMessage(tabId, { to: "content", type: "seek", ms: Math.max(0, ms), play: true })
+    .catch(() => {})
+}
+
+/** The tab with the video: our own page, the one we were opened for, or the one in front. */
+async function videoTab() {
+  if (place === "left" || place === "inside") return chrome.tabs.getCurrent()
+  if (place === "tab") return chrome.tabs.get(Number(params.get("tab"))).catch(() => null)
+  return (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
 }
 
 // ---- transcript -----------------------------------------------------------------------------
 
+function rename(button, speaker) {
+  const row = make("form", "rename")
+  const input = make("input", "form-control form-control-sm")
+  input.maxLength = 40
+  input.value = names[speaker]
+  input.setAttribute("aria-label", names[speaker] + " の名前")
+  const done = make("button", "btn btn-sm btn-outline-secondary", "名前を保存")
+  done.type = "submit"
+  row.append(input, done)
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") row.replaceWith(button)
+  })
+  row.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    try {
+      const answer = await ytllApi(`/api/videos/${videoId}/speakers`, { id: speaker, name: input.value })
+      names = answer.speakers
+      render()
+    } catch (error) {
+      say(error.message, true)
+    }
+  })
+  button.replaceWith(row)
+  input.select()
+}
+
 function buildRow(group) {
   const row = document.createElement("li")
-  const time = document.createElement("button")
-  time.textContent = ytllClock(group.start)
+  const time = make("button", "when", ytllClock(group.start))
   time.title = "ここから再生"
   time.setAttribute("aria-label", time.textContent + " から再生")
-  time.addEventListener("click", () => {
-    chrome.tabs
-      .sendMessage(tabId, { to: "content", type: "seek", ms: group.start, play: true })
-      .catch(() => {})
-  })
-  const words = document.createElement("div")
+  time.addEventListener("click", () => seek(group.start))
+  const words = make("div", "words")
+  if (names[group.speaker]) {
+    row.classList.add("voice")
+    YtllVoice.paint(row, group.speaker)
+    if (group.turn) {
+      const who = make("button", "voice-name", names[group.speaker])
+      who.title = "名前を付ける"
+      who.addEventListener("click", () => rename(who, group.speaker))
+      words.append(who)
+    } else row.classList.add("same")
+  }
   const text = document.createElement("p")
   text.dir = "auto"
-  row.updateWord = YtllTime.paint(text, group.text, settings.highlight ? group.words : [], query())
+  row.updateWord = YtllTime.paint(text, group.text, settings.highlight === "none" ? [] : group.words, query())
   text.addEventListener("click", (event) => {
     const word = event.target.closest(".timed-word")
-    if (!word || getSelection()?.toString().trim()) return
-    chrome.tabs
-      .sendMessage(tabId, {
-        to: "content",
-        type: "seek",
-        ms: Math.max(0, Number(word.dataset.start) - 80),
-        play: true,
-      })
-      .catch(() => {})
+    if (word && !getSelection()?.toString().trim()) seek(Number(word.dataset.start) - 80)
   })
-  const tr = document.createElement("p")
-  tr.className = "tr"
+  const tr = make("p", "tr")
   tr.dir = "auto"
   YtllTime.paint(tr, group.tr, [], query())
   words.append(text, tr)
-  const save = document.createElement("button")
-  save.textContent = "保存"
-  save.title = "フレーズに保存 (文の一部を選んでから押すと、その部分だけ)"
+  const save = make("button", "btn btn-sm btn-outline-secondary save", "保存")
+  save.title = "フレーズに保存。文の一部を選んでから押すと、その部分だけを保存"
   save.addEventListener("mousedown", (event) => event.preventDefault()) // keep the selection
   save.addEventListener("click", async () => {
     const phrase = ytllPhrase(videoId, group, text, getSelection())
@@ -161,17 +208,19 @@ function reset(id) {
   captionKey = null
   clearResults()
   $("query").value = ""
-  $("reader").hidden = !id
+  $("links").hidden = !id
+  names = {}
   cues = []
   render()
   say("")
+  if (!$("phrases").hidden) showPhrases()
 }
 
 async function refresh() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  const tab = await videoTab()
+  if (tab) windowId = tab.windowId
   const request = { to: "content", type: "state", panel: !query() && !$("lines").hidden, known: captionKey }
   const state = tab && (await chrome.tabs.sendMessage(tab.id, request).catch(() => null))
-  $("practice").hidden = !state?.videoId
   if (!state?.videoId) {
     if (videoId) {
       tabId = null
@@ -181,6 +230,7 @@ async function refresh() {
     return
   }
   tabId = tab.id
+  if (place === "left" || place === "inside") YtllTheme.follow(state.around)
   ms = Math.floor(state.ms)
   if (state.videoId !== videoId) {
     reset(state.videoId)
@@ -191,25 +241,13 @@ async function refresh() {
   if ($("reader").href !== href) $("reader").href = href
   if (query() || $("lines").hidden) return
   if (state.cues) {
+    names = state.status.speakers ?? {}
     cues = state.cues
     captionKey = state.captionKey
     render()
   } else follow(ms)
   if (state.offline) return say("字幕の更新を待っています。サーバーに接続できません。", true)
-  const count = state.count || cues.length
-  say(
-    Object.values(state.status.messages ?? {}).join(" / ") ||
-      (count ? "字幕 " + count.toLocaleString("ja-JP") + " 区間" : "字幕を確認しています"),
-  )
-}
-
-for (const type of ["miss", "replay"]) {
-  $(type).addEventListener("click", () => {
-    if (tabId === null) return
-    chrome.tabs
-      .sendMessage(tabId, { to: "content", type, slow: true })
-      .catch(() => say("動画のタブを開き直してください。", true))
-  })
+  say(Object.values(state.status.messages ?? {}).join("　"))
 }
 
 $("query").addEventListener("input", (event) => {
@@ -234,40 +272,81 @@ $("follow").addEventListener("change", () => {
 $("prev").onclick = () => resultPage && search(Math.max(0, resultPage.offset - resultPage.size))
 $("next").onclick = () => resultPage && search(resultPage.offset + resultPage.size)
 
-// ---- settings -------------------------------------------------------------------------------
+// ---- phrases ----------------------------------------------------------------------------------
 
-const UNITS = { linger: "秒", size: "%", bottom: "%" }
-
-function showSettings() {
-  for (const field of form.elements) {
-    if (field.type === "checkbox") field.checked = settings[field.name]
-    else if (field.name in settings) field.value = settings[field.name]
+let phraseRequest = 0
+async function showPhrases() {
+  const request = ++phraseRequest
+  const all = document.querySelector("[name=range]:checked").value === "all"
+  const list = $("phrase-list")
+  try {
+    const found = all || videoId ? await ytllApi("/api/phrases" + (all ? "" : "?video=" + videoId)) : []
+    if (request !== phraseRequest) return
+    list.replaceChildren(...found.map(phraseRow))
+    $("phrase-note").textContent = found.length
+      ? ""
+      : all
+        ? "フレーズはまだありません。字幕の「保存」を押すと、ここに入ります。"
+        : "この動画のフレーズはまだありません。字幕の「保存」を押すと、ここに入ります。"
+  } catch (error) {
+    if (request === phraseRequest) say(error.message, true)
   }
-  for (const [name, unit] of Object.entries(UNITS))
-    form.elements[`${name}-value`].value = `${settings[name]}${unit}`
 }
 
-form.addEventListener("input", async (event) => {
-  const field = event.target
-  let value = field.type === "checkbox" ? field.checked : field.value
-  if (typeof YTLL_DEFAULTS[field.name] === "number") value = Number(value)
-  settings = { ...settings, [field.name]: value }
-  if (field.name === "length" || field.name === "highlight") render()
-  showSettings()
-  await chrome.storage.local.set({ settings })
+function phraseRow(phrase) {
+  const row = document.createElement("li")
+  const here = phrase.video_id && phrase.video_id === videoId
+  const time = make(here ? "button" : "a", "when", phrase.video_id ? ytllClock(phrase.start) : "")
+  if (here) {
+    time.title = "ここから再生"
+    time.addEventListener("click", () => seek(phrase.start - 300))
+  } else if (phrase.video_id) {
+    time.title = phrase.title
+    time.target = "_blank"
+    time.href = `http://127.0.0.1:4820/#read/${phrase.video_id}/${phrase.start}`
+  }
+  const words = make("div", "words")
+  const text = make("p", "", phrase.text)
+  text.lang = phrase.lang
+  words.append(text, make("p", "tr", phrase.tr))
+  if (phrase.note) words.append(make("p", "note", phrase.note))
+  row.append(time, words)
+  return row
+}
+
+for (const radio of document.querySelectorAll("[name=range]")) radio.addEventListener("change", showPhrases)
+
+// ---- where the list is ------------------------------------------------------------------------
+
+$("place").value = place
+$("place").addEventListener("change", async () => {
+  const next = $("place").value
+  try {
+    // The side panel opens only straight from the viewer's own action, so it comes first.
+    if (next === "side") await chrome.sidePanel.open({ windowId })
+    if (next === "tab") await chrome.tabs.create({ url: `panel.html?tab=${tabId}` })
+    await ytllSave({ list: next === "left" || next === "inside" ? next : "none", listFolded: false })
+    if (place === "tab" && tabId) await chrome.tabs.update(tabId, { active: true })
+    if (place === "side" || place === "tab") window.close()
+  } catch (error) {
+    $("place").value = place
+    say(error.message, true)
+  }
 })
+
+// ---- settings -------------------------------------------------------------------------------
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes.settings) return
   const before = settings
-  settings = { ...YTLL_DEFAULTS, ...changes.settings.newValue }
-  showSettings()
+  settings = ytllSettings(changes.settings.newValue)
+  YtllTheme.set(settings.theme)
   if (settings.length !== before.length || settings.highlight !== before.highlight) render()
 })
 
 // ---- tabs -----------------------------------------------------------------------------------
 
-const tabs = [$("tab-lines"), $("tab-settings")]
+const tabs = [$("tab-lines"), $("tab-phrases")]
 
 function openTab(tab) {
   for (const each of tabs) {
@@ -277,6 +356,8 @@ function openTab(tab) {
     $(each.getAttribute("aria-controls")).hidden = !on
   }
   $("tools").hidden = tab !== tabs[0]
+  $("phrase-tools").hidden = tab !== tabs[1]
+  if (tab === tabs[1]) showPhrases()
 }
 
 for (const tab of tabs) {
@@ -290,8 +371,12 @@ for (const tab of tabs) {
 }
 
 ;(async () => {
-  settings = { ...YTLL_DEFAULTS, ...(await chrome.storage.local.get("settings")).settings }
-  showSettings()
+  settings = ytllSettings((await chrome.storage.local.get("settings")).settings)
+  YtllTheme.set(settings.theme)
+  ytllApi("/api/ping").then(
+    ({ settings: { theme } }) => theme !== settings.theme && ytllSave({ theme }),
+    () => {},
+  )
   let busy = false
   const update = async () => {
     if (busy) return

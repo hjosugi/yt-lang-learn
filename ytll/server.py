@@ -20,9 +20,11 @@ from . import (
     __version__,
     allowance,
     coach,
+    hermes,
     history,
     listening,
     muse,
+    notes,
     playback,
     reader,
     review,
@@ -30,6 +32,7 @@ from . import (
     textindex,
     timing,
     translations,
+    turns,
 )
 from .ai import AIError
 from .archive import Archive
@@ -48,6 +51,9 @@ PAGES = {
     "/icon.png": ("icons/32.png", "image/png"),
     "/bootstrap.min.css": ("bootstrap.min.css", "text/css; charset=utf-8"),
     "/bootstrap.LICENSE": ("bootstrap.LICENSE", "text/plain; charset=utf-8"),
+    "/theme.css": ("theme.css", "text/css; charset=utf-8"),
+    "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+    "/voices.js": ("voices.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/scenes.js": ("scenes.js", "text/javascript; charset=utf-8"),
     "/player.js": ("player.js", "text/javascript; charset=utf-8"),
@@ -59,6 +65,16 @@ PAGES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/videos.js": ("videos.js", "text/javascript; charset=utf-8"),
     "/bootstrap.bundle.min.js": ("bootstrap.bundle.min.js", "text/javascript; charset=utf-8"),
+}
+# The pages and the extension look the same because they load the same files.
+SHARED = {
+    "bootstrap.min.css",
+    "bootstrap.LICENSE",
+    "icons/32.png",
+    "theme.css",
+    "theme.js",
+    "timing.js",
+    "voices.js",
 }
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -79,6 +95,7 @@ class App:
         self._ids = 0
         self.archive = Archive(engine)
         self.coach_lock = threading.Lock()
+        self.notes = notes.Recorder(store)
 
     def start_export(self, video: dict, options: dict) -> dict:
         self._ids += 1
@@ -153,12 +170,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._refuse()
             if method == "GET" and url.path in PAGES:
                 name, kind = PAGES[url.path]
-                base = (
-                    extension_path()
-                    if name in ("timing.js", "icons/32.png")
-                    else resources.files(__package__).joinpath("web")
-                )
+                base = extension_path() if name in SHARED else resources.files(__package__).joinpath("web")
                 body = base.joinpath(name).read_bytes()
+                if name == "index.html":  # known before the first paint, so the page never flashes
+                    theme = self.store.settings()["theme"].encode()
+                    body = body.replace(b'data-theme="auto"', b'data-theme="' + theme + b'"', 1)
                 return self._send(HTTPStatus.OK, body, kind)
             if self.headers.get("Origin") not in {None, EXTENSION, *own} or not self.headers.get("X-YTLL"):
                 return self._refuse()
@@ -239,8 +255,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def watch(self, video: str) -> dict:
         body = self._body()
+        keep = self.store.keeps_history(self.store.video(video))
         if "session" in body:
-            history.snapshot(self.store, video, body)
+            if keep:
+                history.snapshot(self.store, video, body)
             body["watched"] = 0
             body["playing"] = False
         self.engine.report(
@@ -252,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
             whole(body.get("duration")),
             bool(body.get("playing")),
         )
-        if body.get("session") or body.get("playing") or body.get("watched"):
+        if keep and (body.get("session") or body.get("playing") or body.get("watched")):
             self.app.archive.enqueue(video)
         return {"ok": True} if self.query.get("ack") == "1" else self.state(video)
 
@@ -276,7 +294,10 @@ class Handler(BaseHTTPRequestHandler):
         return result
 
     def sync(self, video: str) -> dict:
-        accepted = history.snapshot(self.store, video, self._body())
+        body = self._body()
+        if not self.store.keeps_history(self.store.video(video)):
+            return {"accepted": False}
+        accepted = history.snapshot(self.store, video, body)
         self.app.archive.enqueue(video)  # Also repair missing jobs on a retried snapshot.
         return {"accepted": accepted}
 
@@ -412,7 +433,9 @@ class Handler(BaseHTTPRequestHandler):
                 answer["total"] = self.store.row("SELECT count(*) AS n FROM units WHERE video_id=?", video)[
                     "n"
                 ]
-            answer["cues"] = timing.annotate(self.store, video, self.store.cues(video, target, start, end))
+            cues = self.store.cues(video, target, start, end)
+            answer["cues"] = turns.annotate(self.store, video, timing.annotate(self.store, video, cues))
+            answer["speakers"] = turns.names(self.store, video)
         return answer
 
     def hear(self, video: str) -> dict:
@@ -444,6 +467,13 @@ class Handler(BaseHTTPRequestHandler):
         self._video(video)
         self.engine.forget(video)
         return {"ok": True}
+
+    def name_speaker(self, video: str) -> dict:
+        body = self._body()
+        self._video(video)
+        return {
+            "speakers": turns.rename(self.store, video, whole(body.get("id")), str(body.get("name") or ""))
+        }
 
     def find_phrases(self, video: str) -> dict:
         self._body()
@@ -556,6 +586,26 @@ class Handler(BaseHTTPRequestHandler):
             )
         return {"ok": True}
 
+    def send_phrases(self) -> dict:
+        rows = hermes.pick(self.store, self._body().get("ids"))
+        return {"sent": hermes.send(rows, self.store.settings()["hermes_to"])}
+
+    def connections(self) -> dict:
+        """What can be connected from this machine, for the settings page."""
+        try:
+            git = notes.state(self.store)
+        except ValueError as error:
+            git = {"ready": False, "error": str(error)}
+        if self.app.notes.error:
+            git["error"] = self.app.notes.error
+        return {"git": git, "hermes": hermes.installed()}
+
+    def record_notes(self) -> dict:
+        self._body()
+        done = notes.sync(self.store)
+        self.app.notes.error = ""
+        return done
+
     def due(self) -> dict:
         count = self.store.row("SELECT COUNT(*) AS n FROM phrases WHERE learning=1 AND due_at<=?", now())
         after = self.store.row("SELECT MIN(due_at) AS at FROM phrases WHERE learning=1 AND due_at>?", now())
@@ -607,6 +657,7 @@ ROUTES = tuple(
         ("POST", V + "/complete", Handler.complete),
         ("POST", V + "/refresh", Handler.refresh),
         ("POST", V + "/remove", Handler.remove),
+        ("POST", V + "/speakers", Handler.name_speaker),
         ("POST", V + "/phrases", Handler.find_phrases),
         ("GET", V + "/text", Handler.text_file),
         ("POST", V + "/export", Handler.export),
@@ -620,6 +671,9 @@ ROUTES = tuple(
         ("GET", r"/api/review", Handler.due),
         ("POST", r"/api/review/(?P<phrase>\d{1,12})", Handler.answer),
         ("POST", r"/api/settings", Handler.save_settings),
+        ("GET", r"/api/connections", Handler.connections),
+        ("POST", r"/api/git/sync", Handler.record_notes),
+        ("POST", r"/api/hermes/send", Handler.send_phrases),
     )
 )
 
@@ -630,6 +684,7 @@ def serve(port: int = PORT) -> None:
     server = Server(App(store, engine), port)
     engine.start()
     server.app.archive.start()
+    server.app.notes.start()
     keeper = textindex.Keeper(store)
     keeper.start()
     threading.Thread(target=warm_youtube, daemon=True, name="yt-dlp").start()
@@ -643,5 +698,6 @@ def serve(port: int = PORT) -> None:
         engine.stop.set()
         server.app.archive.wake.set()
         keeper.close()
+        server.app.notes.close()
         engine.close()
         server.app.archive.thread.join(timeout=8)

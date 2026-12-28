@@ -123,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     history = sub.add_parser("history", help="見た動画の履歴")
     history.add_argument("query", nargs="?", default="")
     sub.add_parser("review", help="今日復習するフレーズを表示する")
+    sub.add_parser("git", help="フレーズと訳の修正を、設定した git のリポジトリに記録して同期する")
+    agent = sub.add_parser("hermes", help="Hermes Agent からフレーズ集と聞き取りを使えるようにする")
+    agent.add_argument("--test", action="store_true", help="復習待ちのフレーズを1件送って確かめる")
     backup = sub.add_parser("backup", help="Google Drive に控えを置く (rclone)")
     backup.add_argument("--remote", help="送り先 (既定は .env の YTLL_REMOTE か gdrive:yt-lang-learn)")
     service = sub.add_parser("service", help="ログイン時にサーバーが動くよう systemd に登録する")
@@ -349,10 +352,42 @@ def cmd_backup(args) -> None:
     print(f"{backup(Store(), args.remote)} に保存しました")
 
 
+def cmd_git(_args) -> None:
+    from contextlib import closing
+
+    from . import notes
+    from .db import Store
+
+    with closing(Store()) as store:
+        done = notes.sync(store)
+        taken = done["taken"]
+        print(
+            f"{done['folder']}　" + (f"{done['commit']} に記録しました" if done["committed"] else "変更なし")
+        )
+        if any(taken.values()):
+            print(f"ほかのPCから　追加 {taken['added']}　変更 {taken['changed']}　削除 {taken['removed']}")
+        if not done["remote"]:
+            print("リモートがないため、このPCだけに記録しています")
+
+
+def cmd_hermes(args) -> None:
+    from contextlib import closing
+
+    from . import hermes
+    from .db import Store
+
+    hermes.setup()
+    if args.test:
+        with closing(Store()) as store:
+            to = store.settings()["hermes_to"]
+            hermes.send(store.phrase_page("due", "", 0)["items"][:1], to)
+            print(f"{to} に1件送りました")
+
+
 def service_units(backup: bool) -> dict[str, str]:
     """File name -> contents."""
     # The AI CLIs, ffmpeg and rclone are found through PATH, which systemd does not take over.
-    tools = ("muse", "claude", "codex", "hermes", "ffmpeg", "rclone", "node", "deno")
+    tools = ("muse", "claude", "codex", "hermes", "git", "ffmpeg", "rclone", "node", "deno")
     folders = [str(Path(found).parent) for tool in tools if (found := shutil.which(tool))]
     values = {"python": sys.executable, "path": ":".join(dict.fromkeys([*folders, "/usr/bin"]))}
     units = {"ytll.service": UNIT.format(**values)}
@@ -379,5 +414,5 @@ COMMANDS = {
     "timings":cmd_timings,
     "open":launch.study_browser, "study":muse.study, "mcp":cmd_mcp, "serve": cmd_serve, "prepare": cmd_prepare, "sub": cmd_sub, "video": cmd_video, "repack": cmd_repack, "phrases": cmd_phrases,
     "coach":cmd_coach, "polish":cmd_polish, "muse": muse.command, "model": cmd_model, "import-history": cmd_import,
-    "history": cmd_history, "review": cmd_review, "backup": cmd_backup, "service": cmd_service,
+    "history": cmd_history, "review": cmd_review, "git": cmd_git, "hermes": cmd_hermes, "backup": cmd_backup, "service": cmd_service,
 }  # fmt: skip

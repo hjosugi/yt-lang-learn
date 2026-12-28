@@ -90,7 +90,7 @@ async function run() {
     viewport: { width: 1180, height: 820 },
     locale: "ja-JP",
   })
-  context.setDefaultTimeout(20000)
+  context.setDefaultTimeout(8000)
   const errors = []
   const track = (page) => page.on("pageerror", (error) => errors.push(String(error)))
   context.on("page", track)
@@ -204,8 +204,9 @@ async function run() {
     })
     await panel.locator("#list .tr").filter({ hasText: "ありがとう。" }).waitFor({ state: "attached" })
     await layout(panel, "panel", true)
-    await panel.evaluate(() => document.querySelector("#tab-settings").click())
-    await layout(panel, "panel-settings", true)
+    await panel.evaluate(() => document.querySelector("#tab-phrases").click())
+    await panel.locator("#phrase-note").filter({ hasText: "まだありません" }).waitFor({ state: "attached" })
+    await layout(panel, "panel-phrases", true)
     await panel.evaluate(() => document.querySelector("#tab-lines").click())
     await panel.locator("#query").fill("guess")
     await panel.locator("#list mark").filter({ hasText: "guess" }).waitFor({ state: "attached" })
@@ -218,9 +219,11 @@ async function run() {
         return [row.hasAttribute("aria-current"), row.querySelector(".speaking")?.textContent ?? ""]
       }
       const times = [at(9200), at(9800), at(12000)]
-      document.querySelector("[name=highlight]").click()
+      settings.highlight = "none"
+      render()
       const hidden = document.querySelectorAll("#list .timed-word").length
-      document.querySelector("[name=highlight]").click()
+      settings.highlight = "fill"
+      render()
       return { times, hidden }
     })
     assert.deepEqual(highlighting.times, [
@@ -249,8 +252,11 @@ async function run() {
     const popup = await context.newPage()
     await tab.bringToFront()
     await popup.goto(ext + "/popup.html")
-    await popup.locator("#controls").waitFor({ state: "visible" })
-    await layout(popup, "popup", true)
+    await popup.locator("#controls").waitFor({ state: "attached" })
+    for (const part of ["lines", "look", "learn", "video"]) {
+      await popup.evaluate((id) => document.querySelector("#tab-" + id).click(), part)
+      await layout(popup, "popup-" + part, true)
+    }
     await popup.close()
     await panel.close()
     assert.equal(await worker.evaluate(() => self.reads.panel), 0)

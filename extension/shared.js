@@ -3,23 +3,61 @@
 
 const YTLL_DEFAULTS = {
   on: true,
-  show: "both", // both | source | target
+  folded: false, // only a small button is left on the video
+  source: true, // the lines to show
+  target: true,
+  speaker: true,
   order: "source", // which language is on top
-  length: "standard", // short | standard | long: how much text makes one subtitle
+  length: "sense", // sense | short | standard | long: what makes one subtitle
   count: 1, // how many subtitles are visible at once
   linger: 1.5, // seconds a subtitle stays after it was spoken
-  size: 100, // percent
-  bottom: 9, // percent of the player's height below the subtitles
-  highlight: true, // underline the spoken word when a timing is available
   hideTarget: false, // show the translation only while paused or pointed at
+  font: "gothic", // a name from caption.js, or a font installed on this computer
+  weight: 500,
+  size: 100, // percent
+  x: 50, // percent of the player's width, the middle of the subtitles
+  bottom: 9, // percent of the player's height below the subtitles
+  sourceColor: "#ffffff",
+  targetColor: "#ffe08a",
+  boxColor: "#080808",
+  boxOpacity: 94, // comments that other extensions send across the video must not shine through
+  highlight: "fill", // fill | underline | color | none: how the spoken word is marked
+  highlightColor: "#bf0025",
+  theme: "auto", // auto | light | dark: the choice kept by the server, for places that cannot ask it
+  list: "none", // none | left | inside: where the list of subtitles stays on YouTube's page
+  listFolded: false,
+  listWidth: 380, // px
+  listBox: { x: 2, y: 4, w: 32, h: 70 }, // percent of the player
+}
+
+/** Settings saved by an older version still mean what they meant. */
+function ytllSettings(saved = {}) {
+  const { show, ...rest } = saved ?? {}
+  const made = { ...YTLL_DEFAULTS, ...rest }
+  if (show && !("source" in rest)) {
+    made.source = show !== "target"
+    made.target = show !== "source"
+  }
+  if (typeof made.highlight === "boolean") made.highlight = made.highlight ? "fill" : "none"
+  return made
+}
+
+/** Change some settings and keep the others as they are now, wherever they were changed last. */
+async function ytllSave(change) {
+  const { settings } = await chrome.storage.local.get("settings")
+  const next = { ...ytllSettings(settings), ...change }
+  await chrome.storage.local.set({ settings: next })
+  return next
 }
 
 // Neighbouring subtitles are joined while the result stays under both limits.
 const YTLL_LENGTHS = {
+  sense: { chars: 110, ms: 9000 },
   short: { chars: 0, ms: 0 },
   standard: { chars: 84, ms: 7000 },
   long: { chars: 190, ms: 15000 },
 }
+const YTLL_STOP = /[.!?\u2026\u3002\uff01\uff1f]["'\u2019\u201d)\u300d\u300f]*$/
 
 const YTLL_WIDE = /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/g
 
@@ -52,22 +90,28 @@ function ytllJoin(left, right) {
   return tight ? left + right : `${left} ${right}`
 }
 
+/** Whether `cue` goes on saying what `last` began. */
+function ytllContinues(last, cue, length) {
+  const limit = YTLL_LENGTHS[length] ?? YTLL_LENGTHS.sense
+  const pause = cue.start - last.end
+  const size = ytllWidth(last.text) + ytllWidth(cue.text)
+  // Nobody finishes another person's subtitle.
+  if (cue.turn || (cue.speaker && last.speaker && cue.speaker !== last.speaker)) return false
+  if (pause >= 1000 || Boolean(last.tr) !== Boolean(cue.tr)) return false
+  if (cue.end - last.start > limit.ms || size > limit.chars) return false
+  // A whole sentence stands alone, unless both are as short as "Yeah. Right."
+  return length !== "sense" || !YTLL_STOP.test(last.text) || (size <= 28 && pause < 400)
+}
+
 /**
- * Join subtitles to the length the viewer chose. A pause of a second or more, or a neighbour
- * whose translation is not ready yet, always starts a new one.
+ * Join subtitles to the length the viewer chose. A pause of a second or more, another speaker, or a
+ * neighbour whose translation is not ready yet, always starts a new one.
  */
 function ytllGroup(cues, length) {
-  const limit = YTLL_LENGTHS[length] ?? YTLL_LENGTHS.standard
   const groups = []
   for (const cue of cues) {
     const last = groups.at(-1)
-    if (
-      last &&
-      cue.start - last.end < 1000 &&
-      cue.end - last.start <= limit.ms &&
-      ytllWidth(last.text) + ytllWidth(cue.text) <= limit.chars &&
-      Boolean(last.tr) === Boolean(cue.tr)
-    ) {
+    if (last && ytllContinues(last, cue, length)) {
       last.text = ytllJoin(last.text, cue.text)
       if (cue.words?.length) {
         const offset = Array.from(last.text).length - Array.from(cue.text).length
@@ -77,17 +121,42 @@ function ytllGroup(cues, length) {
       }
       last.tr = ytllJoin(last.tr, cue.tr)
       last.end = Math.max(last.end, cue.end)
+      if (cue.speaker) last.speaker = cue.speaker
     } else {
+      const other = last?.speaker && cue.speaker && cue.speaker !== last.speaker
       groups.push({
         start: cue.start,
         end: cue.end,
         text: cue.text,
         tr: cue.tr,
         ...(cue.words ? { words: cue.words } : {}),
+        ...(cue.speaker ? { speaker: cue.speaker } : {}),
+        // The first voice of a video is worth naming too.
+        ...(cue.turn || other || (cue.speaker && !last) ? { turn: true } : {}),
       })
     }
   }
   return groups
+}
+
+/** How long a subtitle takes to read, in ms. */
+function ytllReading(cue) {
+  return Math.min(3500, 800 + 70 * ytllWidth(cue.tr || cue.text))
+}
+
+/** The subtitles on screen at `ms`. `late` is for sound that becomes text after it was heard. */
+function ytllVisible(groups, ms, { count, linger }, late = false) {
+  const index = ytllIndexAt(groups, ms)
+  if (index < 0) return []
+  const last = groups[index]
+  const next = groups[index + 1]
+  const stay = last.end + (late ? Math.max(12, linger) : linger) * 1000
+  // An answer can be over in half a second. It stays until there was time to read it.
+  const until = Math.max(stay, last.start + ytllReading(last))
+  if (ms > Math.max(last.end, Math.min(until, next && !late ? next.start : Infinity))) return []
+  let from = Math.max(0, index - count + 1)
+  while (from > 0 && from > index - 2 && ms < groups[from - 1].start + ytllReading(groups[from - 1])) from--
+  return groups.slice(from, index + 1).filter((cue) => ms - cue.end < 25000)
 }
 
 /** Index of the last subtitle that has started at `ms`, or -1. */
@@ -128,5 +197,15 @@ function ytllSpan(spans, pos, delta, rate) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { ytllSpan, ytllGroup, ytllIndexAt, ytllClock, ytllJoin, ytllWidth, YTLL_DEFAULTS }
+  module.exports = {
+    ytllSpan,
+    ytllGroup,
+    ytllIndexAt,
+    ytllClock,
+    ytllJoin,
+    ytllWidth,
+    ytllVisible,
+    ytllSettings,
+    YTLL_DEFAULTS,
+  }
 }

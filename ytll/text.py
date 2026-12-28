@@ -14,6 +14,7 @@ UNSPACED = {"ja", "zh", "th", "lo", "km", "my", "yue"}
 SENTENCE_END = re.compile(r"[.!?。！？…]['\"”’」』)]*$")
 CLAUSE_END = re.compile(r"[,;:、，；：]$")
 MUSIC_ONLY = re.compile(r"^[\s♪♫\[\]()（）*]*$")
+TURN = re.compile(r"\s*(?:>>|&gt;&gt;)+\s*")  # captions write this where another person begins to speak
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,35 @@ def _close_words(words: list[Word]) -> list[Word]:
     return closed
 
 
+def mark_turns(words: list[Word]) -> tuple[list[Word], set[int]]:
+    """Take the '>>' marks out of the text. Returns the words, and when another person begins."""
+    clean: list[Word] = []
+    turns: set[int] = set()
+    waiting = False
+    for word in words:
+        if ">>" not in word.text and "&gt;&gt;" not in word.text:
+            if waiting:
+                turns.add(word.start)
+                waiting = False
+            clean.append(word)
+            continue
+        pieces = TURN.split(word.text)
+        size = sum(map(len, pieces)) or 1
+        at = 0
+        for index, piece in enumerate(pieces):
+            start = word.start + (word.end - word.start) * at // size
+            at += len(piece)
+            waiting = waiting or index > 0
+            if not piece.strip():
+                continue
+            if waiting:
+                turns.add(start)
+                waiting = False
+            lead = " " if word.text.startswith(" ") and not piece.startswith(" ") else ""
+            clean.append(Word(start, word.start + (word.end - word.start) * at // size, lead + piece))
+    return clean, turns
+
+
 def join_words(words: list[Word], lang: str) -> str:
     if base_lang(lang) in UNSPACED:
         return tidy("".join(w.text.strip() for w in words))
@@ -98,9 +128,14 @@ def join_words(words: list[Word], lang: str) -> str:
 
 
 def to_units(
-    words: list[Word], lang: str, max_chars: int = 60, max_ms: int = 5000, gap_ms: int = 700
+    words: list[Word],
+    lang: str,
+    max_chars: int = 60,
+    max_ms: int = 5000,
+    gap_ms: int = 700,
+    turns=frozenset(),
 ) -> list[Unit]:
-    """Cut a stream of words at sentence ends, pauses and a maximum size."""
+    """Cut a stream of words at sentence ends, pauses, a change of speaker and a maximum size."""
     if base_lang(lang) in UNSPACED:
         max_chars = max_chars // 2
     units: list[Unit] = []
@@ -118,7 +153,8 @@ def to_units(
             size = sum(len(w.text) for w in bucket)
             last = bucket[-1]
             if (
-                word.start - last.end >= gap_ms
+                word.start in turns
+                or word.start - last.end >= gap_ms
                 or size + len(word.text) > max_chars
                 or word.end - bucket[0].start > max_ms
                 or SENTENCE_END.search(last.text.strip())
@@ -128,6 +164,35 @@ def to_units(
         bucket.append(word)
     flush()
     return units
+
+
+def sentences(
+    units: list[Unit], turns=frozenset(), max_chars: int = 110, max_ms: int = 9000, gap_ms: int = 900
+) -> list[list[Unit]]:
+    """Put the pieces of one sentence back together: half a sentence cannot be translated well."""
+    groups: list[list[Unit]] = []
+    for unit in units:
+        last = groups[-1] if groups else None
+        if (
+            last
+            and unit.start not in turns
+            and unit.start - last[-1].end < gap_ms
+            and not SENTENCE_END.search(last[-1].text)
+        ):
+            if (
+                sum(len(u.text) + 1 for u in last) + len(unit.text) <= max_chars
+                and unit.end - last[0].start <= max_ms
+            ):
+                last.append(unit)
+                continue
+            # Too long for one subtitle. A comma is a better place to stop than the middle of a phrase.
+            cut = next((i for i in range(len(last) - 1, 0, -1) if CLAUSE_END.search(last[i - 1].text)), None)
+            if cut and not CLAUSE_END.search(last[-1].text):
+                groups[-1], rest = last[:cut], last[cut:]
+                groups.append([*rest, unit])
+                continue
+        groups.append([unit])
+    return groups
 
 
 def lines_to_units(lines: list[Word]) -> list[Unit]:

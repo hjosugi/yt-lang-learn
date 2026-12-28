@@ -1,6 +1,9 @@
 import http.client
 import json
+import os
 import threading
+import time
+from contextlib import closing
 
 import pytest
 
@@ -255,3 +258,54 @@ def test_browser_closing_between_requests_is_normal():
     handler.rfile.readline.side_effect = OSError("unexpected")
     with pytest.raises(OSError, match="unexpected"):
         handler.handle_one_request()
+
+
+def test_a_language_left_out_gets_subtitles_but_no_history(port):
+    body = {"pos": 1000, "watched": 5000, "playing": True, "title": "T", "channel": "C", "duration": 60}
+    with closing(Store()) as store:
+        store.touch_video(VIDEO, "T")
+        store.set_video(VIDEO, lang="ja", source="auto:ja", checked_at=1)
+    call(port, "POST", "/api/settings", {"history_skip": "ja"})
+    at = int(time.time())
+    view = {"session": "view-0001", "seq": 1, "started": at, "at": at, "first": 0, "total": 5000, "spans": []}
+    status, state = call(port, "POST", f"/api/videos/{VIDEO}/watch", body | view)
+    assert status == 200 and "cues" in state
+    assert call(port, "POST", f"/api/videos/{VIDEO}/sync", body | view)[1] == {"accepted": False}
+    assert call(port, "GET", "/api/history")[1] == []
+    call(port, "POST", "/api/settings", {"history_skip": ""})
+    call(port, "POST", f"/api/videos/{VIDEO}/watch", body | view)
+    assert [v["id"] for v in call(port, "GET", "/api/history")[1]] == [VIDEO]
+
+
+def test_the_page_knows_the_theme_before_it_is_painted(port):
+    assert b'data-theme="auto"' in call(port, "GET", "/")[1]
+    assert call(port, "POST", "/api/settings", {"theme": "blue"})[0] == 400
+    call(port, "POST", "/api/settings", {"theme": "dark"})
+    assert b'data-theme="dark"' in call(port, "GET", "/")[1]
+
+
+def test_phrases_go_to_hermes_and_git(port, tmp_path, monkeypatch):
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = folder / "hermes"
+    program.write_text('#!/bin/sh\necho "$@" > "$0.args"\ncat > "$0.text"\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    for key in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{key}_NAME", "見本")
+        monkeypatch.setenv(f"GIT_{key}_EMAIL", "sample@example.com")
+    call(port, "POST", f"/api/videos/{VIDEO}/watch", {"pos": 0, "title": "T"})
+    phrase = {"video_id": VIDEO, "start": 61000, "end": 63000, "text": "no shot", "tr": "ありえない"}
+    made = call(port, "POST", "/api/phrases", phrase)[1]["id"]
+    assert call(port, "POST", "/api/hermes/send", {"ids": []})[0] == 400
+    assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[1] == {"sent": 1}
+    assert (folder / "hermes.args").read_text().strip() == "send --to telegram --quiet --file -"
+    assert (folder / "hermes.text").read_text() == f"no shot\nありえない\nhttps://youtu.be/{VIDEO}?t=60"
+    call(port, "POST", "/api/settings", {"hermes_to": "telegram; rm"})
+    assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[0] == 400
+
+    assert call(port, "GET", "/api/connections")[1]["git"]["ready"] is False
+    assert "フォルダー" in call(port, "POST", "/api/git/sync", {})[1]["error"]
+    call(port, "POST", "/api/settings", {"git_dir": str(tmp_path / "notes")})
+    assert call(port, "POST", "/api/git/sync", {})[1]["committed"] is True
+    assert call(port, "GET", "/api/connections")[1]["git"]["ready"] is True

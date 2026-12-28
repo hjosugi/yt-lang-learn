@@ -1,8 +1,8 @@
 "use strict"
-  // Draws two-language subtitles over the YouTube player and reports playback to the local server.
+// Draws two-language subtitles over the YouTube player and reports playback to the local server.
 ;(() => {
   const REPORT_MS = 5000
-  let settings = { ...YTLL_DEFAULTS }
+  let settings = ytllSettings()
   let videoId = null
   let rev = null
   let captionRange = null
@@ -30,6 +30,7 @@
   let offline = false
   let wordClock = null
   let notice = { text: "", until: 0 }
+  let ready = false // the settings were read
 
   const alive = () => {
     try {
@@ -64,23 +65,76 @@
   // ---- drawing ------------------------------------------------------------------------
 
   const CSS = `
-    :host { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
-    .stack { position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: 88%;
-      display: grid; gap: .35em; text-align: center; font-family: "YouTube Noto", Roboto, "Noto Sans CJK JP", sans-serif;
-      line-height: 1.4; color: #fff; }
-    .cue { pointer-events: auto; padding: .15em .6em .2em; background: rgba(8, 8, 8, .78); border-radius: 4px;
-      user-select: text; cursor: text; overflow-wrap: anywhere; text-wrap: balance; word-break: auto-phrase; }
-    .cue.past { background: rgba(8, 8, 8, .85); color: #e6e6e6; }
-    .target { color: #ffe08a; }
-    .timed-word.speaking { color:#fff; background:#bf0025; border-radius:.16em; box-shadow:0 0 0 .06em #bf0025; }
-    .timed-word { cursor:pointer; }
-    .timed-word:hover, .timed-word.speaking { text-decoration:underline; text-underline-offset:.12em; }
-    .cue.past .source { opacity:.88; }
-    .target.veiled { visibility: hidden; }
-    .stack.paused .target.veiled, .cue:hover .target.veiled { visibility: visible; }
+    :host { position: absolute; inset: 0; pointer-events: none; font: 14px/1.6 Roboto, "Noto Sans CJK JP", sans-serif; }
+    ${YtllCaption.CSS}
+    .stack { position: absolute; left: 0; visibility: hidden; }
+    .stack.placed { visibility: visible; }
+    .tools { display: flex; gap: 4px; margin-bottom: -.3em; padding-bottom: .3em; pointer-events: auto; opacity: 0; }
+    .stack:hover .tools, .tools:focus-within, .stack.moving .tools { opacity: 1; }
+    .tool { padding: 2px 10px; border: 1px solid #8c8c8c; border-radius: 6px; background: #0f0f0f; color: #f1f1f1;
+      font: 14px/1.6 Roboto, "Noto Sans CJK JP", sans-serif; cursor: pointer; }
+    .tool:hover { background: #3d3d3d; }
+    .tool:focus-visible { outline: 2px solid #ff8a80; outline-offset: 2px; }
+    .move { cursor: move; touch-action: none; }
+    .unfold { position: absolute; pointer-events: auto; transform: translateX(-50%); opacity: 0; }
+    .awake .unfold, .unfold:focus-visible { opacity: 1; }
     .notice { position: absolute; top: 12px; left: 12px; max-width: 70%; padding: 6px 12px; border-radius: 4px;
-      background: rgba(8, 8, 8, .86); color: #fff; font: 14px/1.6 Roboto, "Noto Sans CJK JP", sans-serif; }
-    [hidden] { display: none; }`
+      background: rgb(8 8 8 / .9); color: #fff; }
+    [hidden] { display: none !important; }`
+
+  function tool(label, hint, name) {
+    const node = document.createElement("button")
+    node.type = "button"
+    node.className = `tool ${name}`
+    node.textContent = label
+    node.title = hint
+    return node
+  }
+
+  /** Subtitles are moved by their middle and their lower edge, in percent of the player. */
+  function movable(handle) {
+    const place = (x, bottom) => {
+      settings = {
+        ...settings,
+        x: Math.round(Math.min(98, Math.max(2, x))),
+        bottom: Math.round(Math.min(92, Math.max(1, bottom))),
+      }
+      shown = ""
+      draw()
+    }
+    const keep = () => ytllSave({ x: settings.x, bottom: settings.bottom })
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button) return
+      event.preventDefault()
+      handle.setPointerCapture(event.pointerId)
+      const from = { x: settings.x, bottom: settings.bottom, left: event.clientX, top: event.clientY }
+      const follow = (next) => {
+        const { clientWidth, clientHeight } = ui.root
+        place(
+          from.x + ((next.clientX - from.left) / clientWidth) * 100,
+          from.bottom - ((next.clientY - from.top) / clientHeight) * 100,
+        )
+      }
+      ui.stack.classList.add("moving")
+      handle.addEventListener("pointermove", follow)
+      handle.addEventListener(
+        "lostpointercapture",
+        () => {
+          handle.removeEventListener("pointermove", follow)
+          ui?.stack.classList.remove("moving")
+          keep()
+        },
+        { once: true },
+      )
+    })
+    handle.addEventListener("keydown", (event) => {
+      const step = { ArrowLeft: [-2, 0], ArrowRight: [2, 0], ArrowUp: [0, 2], ArrowDown: [0, -2] }[event.key]
+      if (!step) return
+      event.preventDefault()
+      place(settings.x + step[0], settings.bottom + step[1])
+      keep()
+    })
+  }
 
   function mount() {
     const host = player()
@@ -92,16 +146,27 @@
     const shadow = root.attachShadow({ mode: "open" })
     const style = document.createElement("style")
     style.textContent = CSS
+    const frame = document.createElement("div")
     const stack = document.createElement("div")
-    stack.className = "stack"
+    stack.className = "captions stack"
+    const tools = document.createElement("div")
+    tools.className = "tools"
+    const move = tool("動かす", "ドラッグか矢印キーで字幕を動かす", "move")
+    const fold = tool("たたむ", "字幕をたたむ", "fold")
+    tools.append(move, fold)
+    const unfold = tool("字幕を開く", "たたんだ字幕を開く", "unfold")
+    movable(move)
+    fold.addEventListener("click", () => ytllSave({ folded: true }))
+    unfold.addEventListener("click", () => ytllSave({ folded: false }))
     const message = document.createElement("div")
     message.className = "notice"
     message.setAttribute("role", "status")
     message.hidden = true
-    shadow.append(style, stack, message)
+    frame.append(stack, unfold, message)
+    shadow.append(style, frame)
     // Selecting text in a subtitle must not pause the video or trigger YouTube's shortcuts.
-    for (const type of ["click", "dblclick", "mousedown", "pointerdown"]) {
-      stack.addEventListener(type, (event) => event.stopPropagation())
+    for (const type of ["click", "dblclick", "mousedown", "pointerdown", "keydown"]) {
+      frame.addEventListener(type, (event) => event.stopPropagation())
     }
     stack.addEventListener("click", (event) => {
       const word = event.target.closest(".timed-word")
@@ -109,7 +174,7 @@
       seek(Number(word.dataset.start) - 80, true)
     })
     host.append(root)
-    ui = { root, stack, message }
+    ui = { root, frame, stack, tools, unfold, message }
     shown = ""
     return true
   }
@@ -117,24 +182,10 @@
   const nativeCaptions = document.createElement("style")
   nativeCaptions.textContent = "#movie_player .ytp-caption-window-container { display: none !important; }"
 
-  function visibleCues(ms) {
-    const index = ytllIndexAt(groups, ms)
-    if (index < 0) return []
-    const last = groups[index]
-    // Sound is turned into text after it was heard, so live subtitles arrive late and stay longer.
-    const linger = live || recording ? Math.max(12, settings.linger) : settings.linger
-    const next = groups[index + 1]
-    const until = Math.min(last.end + linger * 1000, next && !(live || recording) ? next.start : Infinity)
-    if (ms > Math.max(last.end, until)) return []
-    return groups.slice(Math.max(0, index - settings.count + 1), index + 1).filter((c) => ms - c.end < 25000)
-  }
-
-  function line(text, kind, lang) {
-    const element = document.createElement("div")
-    element.className = kind
-    element.textContent = text
-    if (lang) element.lang = lang
-    return element
+  /** Room that YouTube's own controls take at the lower edge while they are shown. */
+  function controls(host) {
+    if (host.classList.contains("ytp-autohide")) return 0
+    return host.querySelector(".ytp-chrome-bottom")?.offsetHeight ?? 0
   }
 
   function draw() {
@@ -142,13 +193,27 @@
     const now = Date.now()
     ui.message.hidden = !(notice.text && now < notice.until)
     if (!ui.message.hidden && ui.message.textContent !== notice.text) ui.message.textContent = notice.text
-    const active = settings.on && video && !inAd() && !replay ? visibleCues(video.currentTime * 1000) : []
+    const host = ui.root.parentElement
+    const late = live || recording
+    const able = settings.on && video && !inAd() && !replay
+    const found = able ? ytllVisible(groups, video.currentTime * 1000, settings, late) : []
+    const active = settings.folded ? [] : found
+    // Comments that other extensions send across the video stay under the subtitles. YouTube's own
+    // menu stays above them.
+    const menu = host.querySelector(".ytp-settings-menu")
+    const layer = menu && menu.style.display !== "none" && menu.offsetHeight ? "40" : "2147483647"
+    if (ui.root.style.zIndex !== layer) ui.root.style.zIndex = layer
+    ui.frame.classList.toggle("awake", !host.classList.contains("ytp-autohide"))
+    ui.unfold.hidden = !(able && settings.folded && groups.length)
     // Keep YouTube's own captions when we have no line to offer, including while offline.
-    if ((active.length || replay) && !nativeCaptions.isConnected) document.head.append(nativeCaptions)
-    if (!active.length && !replay && nativeCaptions.isConnected) nativeCaptions.remove()
+    const covered = found.length > 0 || Boolean(replay)
+    if (covered && !nativeCaptions.isConnected) document.head.append(nativeCaptions)
+    if (!covered && nativeCaptions.isConnected) nativeCaptions.remove()
     const height = ui.root.clientHeight || 360
+    const width = ui.root.clientWidth || 640
+    const floor = controls(host)
     // Grouping and settings invalidate 'shown'. A time tick only moves the active word.
-    const key = [active.at(-1)?.start, active.length, height, ui.root.clientWidth].join("|")
+    const key = [active.at(-1)?.start, active.length, height, width, floor].join("|")
     ui.stack.classList.toggle("paused", Boolean(video?.paused))
     if (key === shown) {
       if (video) wordClock?.(video.currentTime * 1000)
@@ -156,49 +221,46 @@
     }
     wordClock = null
     shown = key
-    ui.stack.style.bottom = `${settings.bottom}%`
+    ui.unfold.style.left = `${Math.min(88, Math.max(12, settings.x))}%`
+    ui.unfold.style.bottom = `${Math.max((height * settings.bottom) / 100, floor + 8)}px`
+    ui.stack.classList.toggle("placed", active.length > 0)
+    if (!active.length) {
+      ui.stack.replaceChildren(ui.tools)
+      return
+    }
+    YtllCaption.dress(ui.stack, settings)
     ui.stack.style.maxHeight = ""
     ui.stack.style.overflowY = ""
-    ui.stack.style.fontSize = `${Math.max(12, (height * 0.042 * settings.size) / 100).toFixed(1)}px`
-    ui.stack.replaceChildren(
-      ...active.map((cue, index) => {
-        const box = document.createElement("div")
-        box.className = index < active.length - 1 ? "cue past" : "cue"
-        const parts = []
-        // Without a translation the original is better than an empty screen.
-        if (settings.show !== "target" || !cue.tr) {
-          const source = line(cue.text, "source", status.lang)
-          source.cue = cue
-          if (settings.highlight && index === active.length - 1 && cue.words?.length) {
-            wordClock = YtllTime.paint(source, cue.text, cue.words)
-            wordClock(video.currentTime * 1000)
-          }
-          parts.push(source)
-        }
-        if (settings.show !== "source" && cue.tr) {
-          const target = line(cue.tr, "target", status.target)
-          if (settings.hideTarget && settings.show === "both") target.classList.add("veiled")
-          parts.push(target)
-        }
-        if (settings.order === "target") parts.reverse()
-        box.append(...parts)
-        return box
-      }),
-    )
+    ui.stack.style.fontSize = `${Math.max(13, (height * 0.042 * settings.size) / 100).toFixed(1)}px`
+    const look = { lang: status.lang, target: status.target, names: status.speakers }
+    const boxes = active.map((cue, index) => {
+      const past = index < active.length - 1
+      const { node, clock } = YtllCaption.build(cue, settings, { ...look, past })
+      if (clock) {
+        wordClock = clock
+        clock(video.currentTime * 1000)
+      }
+      return node
+    })
+    // The buttons stay in place: replacing them would end a drag and lose the keyboard focus.
+    while (ui.tools.nextSibling) ui.tools.nextSibling.remove()
+    if (!ui.tools.isConnected) ui.stack.append(ui.tools)
+    ui.stack.append(...boxes)
     // Keep the current utterance readable at both high zoom and high placement.
     // Move the stack down or omit old lines before making the current one scrollable.
-    if (active.length) {
-      const room = height * 0.95
-      while (ui.stack.children.length > 1 && ui.stack.offsetHeight > room) {
-        ui.stack.firstElementChild.remove()
-      }
-      if (ui.stack.offsetHeight > room) {
-        ui.stack.style.maxHeight = room + "px"
-        ui.stack.style.overflowY = "auto"
-      }
-      const available = height - ui.stack.offsetHeight - height * 0.02
-      ui.stack.style.bottom = Math.min((height * settings.bottom) / 100, Math.max(0, available)) + "px"
+    const extra = ui.tools.offsetHeight
+    const room = height * 0.95
+    while (boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
+    if (ui.stack.offsetHeight - extra > room) {
+      ui.stack.style.maxHeight = room + "px"
+      ui.stack.style.overflowY = "auto"
     }
+    const top = height - (ui.stack.offsetHeight - extra) - height * 0.02
+    const bottom = Math.max((height * settings.bottom) / 100, floor + 8)
+    ui.stack.style.bottom = Math.min(bottom, Math.max(0, top)) + "px"
+    const half = ui.stack.offsetWidth / 2
+    const middle = Math.min(width - half - 8, Math.max(half + 8, (width * settings.x) / 100))
+    ui.stack.style.left = `${Math.max(0, middle - half)}px`
   }
 
   function say(text, seconds = 4) {
@@ -256,6 +318,7 @@
         target: state.target,
         source: state.video.source,
         messages: state.status,
+        speakers: state.speakers ?? status.speakers ?? {},
       }
       if (!state.media) lastClip = null
       if (state.cues) {
@@ -531,6 +594,7 @@
       flush()
       reset(id)
     }
+    if (ready) YtllDock.show(settings, id ? player() : null)
     if (!id) {
       ui?.root.remove()
       ui = null
@@ -611,6 +675,7 @@
         count: total,
         title: videoId ? details().title : "",
         ms: position(),
+        around: YtllDock.around(),
         ...(sendCues ? { captionKey, cues } : {}),
       })
     } else if (message.type === "miss") {
@@ -624,7 +689,7 @@
     } else if (message.type === "seek" && video) {
       seek(message.ms, message.play)
     } else if (message.type === "toggle-subtitles") {
-      chrome.storage.local.set({ settings: { ...settings, on: !settings.on } })
+      ytllSave({ on: !settings.on, folded: false })
     } else if (message.type === "save-phrase") {
       savePhrase()
     }
@@ -633,8 +698,9 @@
 
   function onStorage(changes, area) {
     if (area === "local" && changes.settings) {
-      settings = { ...YTLL_DEFAULTS, ...changes.settings.newValue }
+      settings = ytllSettings(changes.settings.newValue)
       regroup()
+      draw()
     }
   }
 
@@ -651,6 +717,7 @@
     document.removeEventListener("keydown", onKey, true)
     removeEventListener("pagehide", flush)
     nativeCaptions.remove()
+    YtllDock.remove()
     ui?.root.remove()
   }
 
@@ -659,7 +726,8 @@
   document.addEventListener("keydown", onKey, true)
   addEventListener("pagehide", flush)
   chrome.storage.local.get("settings").then((saved) => {
-    settings = { ...YTLL_DEFAULTS, ...saved.settings }
+    settings = ytllSettings(saved.settings)
+    ready = true
     tick()
   })
   // A reload of the page does not stop a recording that is already running.

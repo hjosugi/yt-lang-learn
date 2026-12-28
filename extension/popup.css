@@ -1,6 +1,34 @@
-body { width: 20rem; max-width: 320px; }
-main { display: grid; gap: var(--space-3); padding: var(--space-3); }
-h1 { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-#controls, nav { display: grid; gap: var(--space-2); }
-nav { padding-top: var(--space-3); border-top: 1px solid var(--line); }
-.check { display: flex; align-items: center; gap: var(--space-2); }
+/* The popup is opened over a playing video: the look of the subtitles stays in view while it is set. */
+html { min-width: 25rem; }
+body { max-width: 100vw; }
+form { display: grid; }
+header { position: sticky; top: 0; z-index: 1; display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-3) 0;
+  background: var(--paper); border-bottom: 1px solid var(--line); }
+header > .form-switch { padding: 0; font-weight: 600; }
+.form-switch .form-check-input { margin: 0; }
+.alert-text { color: var(--red-text); }
+#status:empty { display: none; }
+#preview { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); place-items: end center; min-height: 8.5rem; padding-bottom: var(--space-2);
+  overflow: hidden; border-radius: var(--bs-border-radius-sm); background: #4a4a4a center / cover; }
+section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding: var(--space-3); }
+fieldset { display: grid; gap: var(--space-2); min-width: 0; }
+legend { float: none; margin: 0 0 var(--space-1); }
+.form-check { margin: 0; min-height: 0; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); margin: 0; }
+.field > :is(select, input) { grid-column: 1 / -1; }
+.field output { font-variant-numeric: tabular-nums; }
+.places { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: var(--space-2); }
+.places [aria-pressed="true"] { border-color: var(--red-text); background: var(--tint); font-weight: 600; }
+.places [aria-pressed="true"]::after { content: "（開いています）"; font-weight: 400; }
+.colors { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.colors label { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+.form-control-color { width: 3rem; }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); font-size: var(--text-note); }
+dt { font-weight: 600; }
+nav { padding: var(--space-3); border-top: 1px solid var(--line); }
+@media (max-width: 24rem) {
+  html { min-width: 0; }
+  dl { grid-template-columns: minmax(0, 1fr); }
+  dd { margin-bottom: var(--space-2); }
+}
+@media (max-height: 34rem), (max-width: 20rem) { header { position: static; } }

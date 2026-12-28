@@ -277,10 +277,21 @@ const LANGUAGES = {
   hi: "ヒンディー語",
 }
 
+/** What the repository holds now, and a way to record at once. */
+function gitStatus(git) {
+  if (git.error) return `前回の記録に失敗しました。${git.error}`
+  if (!git.ready) return "フォルダーを指定して「今すぐ記録」を押すと、git のリポジトリを作ります。"
+  const last = git.commit ? `最後の記録は ${day(git.at)} (${git.commit})。` : "まだ記録はありません。"
+  return last + (git.remote ? "リモートにも送ります。" : "リモートがないため、このPCだけに残ります。")
+}
+
 async function showSettings() {
-  const { settings } = await api("/api/ping")
+  const [{ settings }, { git, hermes }] = await Promise.all([api("/api/ping"), api("/api/connections")])
+  const gitNote = el("span", { role: "status" }, gitStatus(git))
   const translationNote = el("span", { role: "status" })
   const describeTranslator = ({ ai, native, learning }) => {
+    const quality = document.getElementById("set-ai_quality")
+    if (quality) quality.disabled = ai === "off" || ai === "local"
     if (ai === "off") translationNote.textContent = "新しい訳を作りません。保存済みの訳は残ります。"
     else if (ai === "local") {
       const englishJapanese = (native === "ja" && learning === "en") || (native === "en" && learning === "ja")
@@ -292,7 +303,6 @@ async function showSettings() {
       if (ai === "hermes") translationNote.textContent += "Hermes の接続先によっては従量料金がかかります。"
     }
   }
-  describeTranslator(settings)
   const field = (name, label, control, note) => {
     control.id = `set-${name}`
     control.name = name
@@ -319,6 +329,43 @@ async function showSettings() {
   const number = (name, label, max, note) =>
     field(name, label, el("input.form-control", { type: "number", min: 1, max, value: settings[name] }), note)
   const group = (title, ...fields) => el("fieldset", {}, el("legend", {}, title), ...fields)
+  const text = (name, label, placeholder, note) =>
+    field(name, label, el("input.form-control", { value: settings[name], maxLength: 400, placeholder }), note)
+  const flag = (name, label, note, on = settings[name] === "on") => {
+    const id = `set-${name}`
+    return el(
+      "div.form-check",
+      {},
+      el("input.form-check-input", { type: "checkbox", id, name, checked: on }),
+      el("label.form-check-label", { htmlFor: id }, label, note ? el("span.note", {}, note) : null),
+    )
+  }
+  const skipped = settings.history_skip.split(",")
+  const languages = [
+    ...new Set([...Object.keys(LANGUAGES).map((code) => code.split("-")[0]), ...skipped, "und"]),
+  ].filter(Boolean)
+  const languageName = (code) =>
+    code === "und"
+      ? "分からない"
+      : code === "zh"
+        ? "中国語"
+        : (LANGUAGES[code] ?? new Intl.DisplayNames("ja", { type: "language" }).of(code))
+  const history = el(
+    "div.languages",
+    {},
+    ...languages.map((code) => {
+      const box = flag(`history-${code}`, languageName(code), "", !skipped.includes(code))
+      box.firstChild.dataset.language = code
+      return box
+    }),
+  )
+  const record = action("今すぐ記録", async () => {
+    const done = await api("/api/git/sync", {})
+    gitNote.textContent = gitStatus(done)
+    const { added, changed, removed } = done.taken
+    const taken = added + changed + removed ? `ほかのPCの変更を ${added + changed + removed}件取り込みました。` : ""
+    say((done.committed ? "記録しました。" : "新しい記録はありません。") + taken)
+  })
   const form = el(
     "form.settings",
     {},
@@ -350,7 +397,30 @@ async function showSettings() {
         },
         translationNote,
       ),
+      pick(
+        "ai_quality",
+        "AI の訳の質",
+        { fast: "軽い", high: "高い", best: "最高" },
+        "Claude Code では Haiku、Sonnet、Opus、Codex と Muse Code では考える深さが変わります。質を上げると、見ている場面の先から訳し直します。",
+      ),
       number("ai_ahead_min", "何分先まで訳すか", 60),
+    ),
+    group(
+      "話者",
+      flag(
+        "speakers",
+        "声で話者を聞き分ける",
+        "動画の音声を一時的に取得し、このPCの中で判定します。初回に約32 MBのモデルを取得します。",
+      ),
+    ),
+    group(
+      "表示",
+      pick("theme", "明るさ", { auto: "自動 (PC と YouTube に合わせる)", light: "ライト", dark: "ダーク" }),
+    ),
+    group(
+      "視聴履歴に残す動画の言語",
+      history,
+      el("p.note", {}, "外した言語の動画は、これから見ても履歴に残りません。すでにある履歴は消えません。"),
     ),
     group(
       "字幕のない動画",
@@ -368,13 +438,45 @@ async function showSettings() {
       }),
       number("asr_ahead_min", "何分先まで認識するか", 60),
     ),
+    group(
+      "Git",
+      text("git_dir", "記録先のフォルダー", "~/yt-notes", gitNote),
+      flag("git_auto", "10分ごとに自動で記録する", "変わったときだけコミットします。"),
+      flag(
+        "git_history",
+        "視聴履歴も記録する",
+        "フレーズ、復習の記録、直した訳はいつも含みます。公開リポジトリでは、記録した内容もすべて公開されます。",
+      ),
+      el("div.bar", {}, record),
+    ),
+    group(
+      "Hermes",
+      hermes
+        ? text(
+            "hermes_to",
+            "フレーズの送り先",
+            "telegram",
+            "hermes send の宛先です。例: telegram、discord:チャンネルID。フレーズのページから送れます。",
+          )
+        : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
+      el("p.note", {}, "端末で ytll hermes を実行すると、Hermes との会話からフレーズ集と聞き取りを使えます。"),
+    ),
   )
   form.addEventListener("change", async (event) => {
     try {
-      if (!event.target.reportValidity()) return
-      const saved = await api("/api/settings", { [event.target.name]: event.target.value })
-      event.target.value = saved[event.target.name]
-      describeTranslator(saved)
+      const field = event.target
+      if (!field.reportValidity()) return
+      if (field.dataset.language) {
+        const off = [...history.querySelectorAll("input:not(:checked)")].map((box) => box.dataset.language)
+        await api("/api/settings", { history_skip: off.join(",") })
+      } else {
+        const value = field.type === "checkbox" ? (field.checked ? "on" : "off") : field.value
+        const saved = await api("/api/settings", { [field.name]: value })
+        if (field.type !== "checkbox") field.value = saved[field.name]
+        if (field.name === "theme") YtllTheme.set(saved.theme)
+        if (field.name === "git_dir") gitNote.textContent = gitStatus((await api("/api/connections")).git)
+        describeTranslator(saved)
+      }
       say("設定を保存しました。")
     } catch (error) {
       say(error.message, true)
@@ -382,6 +484,7 @@ async function showSettings() {
   })
   form.addEventListener("submit", (event) => event.preventDefault())
   main.replaceChildren(el("h1", {}, "設定"), el("p.note", {}, "変更はすぐに保存されます。"), form)
+  describeTranslator(settings)
 }
 
 // ---- pages --------------------------------------------------------------------------------------
@@ -424,13 +527,6 @@ async function open() {
     if (!active.signal.aborted) main.removeAttribute("aria-busy")
   }
 }
-
-const dark = matchMedia("(prefers-color-scheme: dark)")
-const paint = () => {
-  document.documentElement.dataset.bsTheme = dark.matches ? "dark" : "light"
-}
-dark.addEventListener("change", paint)
-paint()
 
 const menu = document.querySelector(".menu-toggle")
 const nav = document.getElementById("site-links")

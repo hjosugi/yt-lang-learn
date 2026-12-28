@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -15,7 +16,7 @@ from contextlib import contextmanager
 from operator import itemgetter
 from pathlib import Path
 
-from . import textindex, translations
+from . import quality, textindex, translations, turns
 from .env import folder
 from .text import Unit, base_lang
 
@@ -46,6 +47,20 @@ CREATE TABLE IF NOT EXISTS translation_edits(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, target TEXT NOT NULL,
   start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL, tr TEXT NOT NULL,
   prior TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(video_id,target,start,end,text)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS turns(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, start INTEGER NOT NULL,
+  PRIMARY KEY(video_id,start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS speakers(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, id INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '', print BLOB NOT NULL, heard_ms INTEGER NOT NULL,
+  PRIMARY KEY(video_id,id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS voices(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  start INTEGER NOT NULL, end INTEGER NOT NULL, speaker INTEGER NOT NULL,
+  PRIMARY KEY(video_id,start,speaker)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS voiced(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, slot INTEGER NOT NULL,
+  PRIMARY KEY(video_id,slot)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS coaching(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, start INTEGER NOT NULL,
   target TEXT NOT NULL, phrase TEXT NOT NULL, context TEXT NOT NULL, nuance TEXT NOT NULL,
@@ -107,13 +122,28 @@ DEFAULTS = {
     "asr_model": "auto",  # auto | tiny | base | small
     "asr_ahead_min": 5,
     "level": "中級",
+    "ai_quality": "high",  # fast | high | best: which model an agent uses
+    "speakers": "on",  # tell voices apart on this machine
+    "theme": "auto",  # auto | light | dark, for the pages and the extension
+    "history_skip": "",  # languages of videos that leave no viewing history, such as "ja,und"
+    "git_dir": "",  # folder of the repository that receives the notes; empty while it is not used
+    "git_auto": "on",
+    "git_history": "off",  # viewing history is private: only on request
+    "hermes_to": "telegram",  # where `hermes send` delivers phrases
 }
 CHOICES = {
     "ai": {"local", "muse", "auto", "claude", "codex", "hermes", "off"},
     "asr": {"ahead", "off"},
     "takeout": {"on", "off"},
     "asr_model": {"auto", "tiny", "base", "small"},
+    "ai_quality": set(quality.LEVELS),
+    "speakers": {"on", "off"},
+    "theme": {"auto", "light", "dark"},
+    "git_auto": {"on", "off"},
+    "git_history": {"on", "off"},
 }
+OPTIONAL = {"history_skip": 200, "git_dir": 400}  # may be empty; longest value
+UNKNOWN = "und"  # the language of a video nobody could tell
 
 NEW_WATCH_AFTER = 30 * 60  # seconds without a report before the same video counts as a new viewing
 
@@ -140,6 +170,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.create_function("ytll_lang", 1, base_lang, deterministic=True)
         self._db.create_function("ytll_fold", 1, str.casefold, deterministic=True)
+        self._db.create_function("ytll_rank", 1, quality.rank, deterministic=True)
         self._db.create_function("ytll_file", 1, lambda path: bool(path and Path(path).is_file()))
         self._db.execute("PRAGMA busy_timeout=10000")
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -151,6 +182,9 @@ class Store:
         self._db.executescript(SCHEMA)
         self.indexed = textindex.install(self._db)
         self._memo: OrderedDict = OrderedDict()
+        if self.row("PRAGMA user_version")["user_version"] < 1:
+            turns.tidy(self)
+            self._db.execute("PRAGMA user_version=1")
         # An early installation required a mode without a default. Keep its queued work intact.
         self._legacy_job_mode = any(
             col["name"] == "mode" for col in self.rows("PRAGMA table_info(archive_jobs)")
@@ -275,6 +309,15 @@ class Store:
                     value = max(1, min(10 if key == "daily" else 60, int(value)))
                 except (TypeError, ValueError, OverflowError) as error:
                     raise ValueError(f"{key} は整数で指定してください") from error
+            elif key in OPTIONAL:
+                if not isinstance(value, str) or len(value) > OPTIONAL[key]:
+                    raise ValueError(f"{key} の値が正しくありません")
+                value = value.strip()
+                if key == "history_skip":
+                    codes = sorted({base_lang(code.strip()) for code in value.split(",") if code.strip()})
+                    if any(not re.fullmatch("[a-z]{2,3}", code) for code in codes):
+                        raise ValueError("言語の指定を確認してください")
+                    value = ",".join(codes)
             elif not isinstance(value, str) or not value.strip() or len(value) > 40:
                 raise ValueError(f"{key} の値が正しくありません")
             if key in CHOICES and value not in CHOICES[key]:
@@ -282,6 +325,28 @@ class Store:
             self.run("INSERT OR REPLACE INTO settings VALUES(?,?)", key, json.dumps(value))
 
     # ---- videos and history ----------------------------------------------------------
+
+    def keeps_history(self, video: dict | None) -> bool:
+        """Viewings are not recorded for languages the user left out. An unknown one is, for now."""
+        skipped = self.settings()["history_skip"]
+        if not skipped or not video:
+            return True
+        lang = base_lang(video["lang"]) or (UNKNOWN if video["checked_at"] else "")
+        return lang not in skipped.split(",")
+
+    def drop_unwanted_views(self, video_id: str) -> None:
+        """The language is usually known a few seconds after playback began, so clear those seconds.
+
+        Older viewings and imported ones stay: leaving a language out only concerns what comes next.
+        """
+        if not self.keeps_history(self.video(video_id)):
+            self.run(
+                "DELETE FROM watches WHERE video_id=? AND started_at>? AND id NOT IN"
+                " (SELECT watch_id FROM sessions WHERE key LIKE 'takeout:%')",
+                video_id,
+                now() - 600,
+            )
+            self.run("DELETE FROM archive_jobs WHERE video_id=?", video_id)
 
     def video(self, video_id: str) -> dict | None:
         found = self.row("SELECT * FROM videos WHERE id=?", video_id)
@@ -482,6 +547,34 @@ class Store:
 
     # ---- subtitles -------------------------------------------------------------------
 
+    def save_phrase(
+        self, video_id: str | None, start: int, end: int, text: str, tr: str,
+        context: str = "", note: str = "", origin: str = "user", learning: bool = True, lang: str = "",
+    ) -> int | None:  # fmt: skip
+        """Returns None when it was already there."""
+        text = " ".join(text.split())[:500]
+        if not text:
+            raise ValueError("保存する文がありません")
+        with self.transaction():
+            lang = (self.video(video_id) or {}).get("lang", "") if video_id else lang
+            found = self.row(
+                "SELECT id, learning FROM phrases WHERE video_id IS ? AND start=? AND text=?",
+                video_id,
+                start,
+                text,
+            )
+            if found:
+                if learning and not found["learning"]:
+                    self.run("UPDATE phrases SET learning=1, due_at=? WHERE id=?", now(), found["id"])
+                    return found["id"]
+                return None
+            return self.run(
+                "INSERT INTO phrases(video_id,start,end,lang,text,tr,context,note,origin,learning,created_at,due_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                video_id, start, end, lang, text, tr.strip()[:500], context[:1000], note[:500], origin,
+                int(learning), now(), now(),
+            )  # fmt: skip
+
     def phrase_page(self, scope: str, query: str, offset: int) -> dict:
         """Return one screen plus filter counts. A user's notes and original context are searchable."""
         limit = 20
@@ -597,18 +690,20 @@ class Store:
         merged.sort(key=itemgetter(0))
         return [dict(zip(names, line, strict=True)) for line in merged]
 
-    def pending_units(self, video_id: str, target: str, start: int, end: int) -> list[Unit]:
-        """Units in a time range that no finished cue covers."""
+    def pending_units(self, video_id: str, target: str, start: int, end: int, below: int = 0) -> list[Unit]:
+        """Units in a time range that no finished cue covers, or only one ranked `below` this quality."""
         return [
             Unit(r["start"], r["end"], r["text"])
             for r in self.rows(
                 "SELECT start,end,text FROM units u WHERE video_id=?1 AND start>=?3 AND start<?4"
-                " AND COALESCE((SELECT c.end FROM cues c WHERE c.video_id=?1 AND c.target=?2"
+                " AND COALESCE((SELECT CASE WHEN ytll_rank(c.engine)<?5 THEN 0 ELSE c.end END FROM cues c"
+                "   WHERE c.video_id=?1 AND c.target=?2"
                 "   AND c.start<=u.start ORDER BY c.start DESC LIMIT 1),0)<=u.start ORDER BY start",
                 video_id,
                 target,
                 start,
                 end,
+                below,
             )
         ]
 
@@ -620,6 +715,7 @@ class Store:
                 ("DELETE FROM cues WHERE video_id=?", video_id),
                 ("DELETE FROM heard WHERE video_id=?", video_id),
                 ("DELETE FROM coaching WHERE video_id=?", video_id),
+                ("DELETE FROM turns WHERE video_id=?", video_id),
                 ("UPDATE videos SET source='', checked_at=0, rev=rev+1 WHERE id=?", video_id),
             ]
         )

@@ -3,27 +3,173 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>yt-lang-learn</title>
-<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="popup.css">
-<main>
-  <h1 id="title">YouTube の動画を開いてください</h1>
-  <p id="status" class="note" role="status"></p>
-  <div id="controls" hidden>
-    <label class="check"><input type="checkbox" id="on"> 2言語字幕を表示する</label>
-    <button class="main" id="miss">聞き逃しを残す（Alt + M）</button>
-    <button id="replay">字幕なしで再生 0.8×（Alt + R）</button>
-    <button id="read">今の場面の字幕を読む</button>
-    <button id="practice">この動画で練習する</button>
-    <button id="complete">最後まで字幕を作る</button>
-    <button id="capture">再生中の音声から字幕を作る</button>
-    <p class="note" id="capture-note">この動画で再生した部分だけを端末内で認識します。</p>
-  </div>
-  <nav>
-    <button id="panel">字幕の一覧と表示設定</button>
-    <button id="history">見た動画を探す</button>
-    <button id="review">今日の復習と Muse</button>
+<script src="theme.js"></script>
+<form id="form">
+  <header>
+    <label class="bar form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" name="on"> 字幕を出す</label>
+    <p id="status" class="note" role="status"></p>
+    <div id="preview" aria-label="字幕の見え方" role="img"><div class="paused"></div></div>
+    <div role="tablist" class="switch" aria-label="設定の種類">
+      <button type="button" role="tab" id="tab-lines" aria-controls="lines">字幕</button>
+      <button type="button" role="tab" id="tab-look" aria-controls="look">見た目</button>
+      <button type="button" role="tab" id="tab-learn" aria-controls="learn">訳と履歴</button>
+      <button type="button" role="tab" id="tab-video" aria-controls="video">この動画</button>
+    </div>
+  </header>
+
+  <section id="lines" role="tabpanel" aria-labelledby="tab-lines">
+    <fieldset>
+      <legend>表示する行</legend>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" type="checkbox" name="source"> 原文</label>
+        <label class="form-check"><input class="form-check-input" type="checkbox" name="target"> 訳</label>
+        <label class="form-check"><input class="form-check-input" type="checkbox" name="speaker"> 話者名</label>
+      </div>
+      <label class="form-check"><input class="form-check-input" type="checkbox" name="hideTarget"> 訳は、止めたときと重ねたときだけ出す</label>
+    </fieldset>
+    <fieldset>
+      <legend>上に置く行</legend>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" type="radio" name="order" value="source"> 原文</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="order" value="target"> 訳</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>字幕の区切り</legend>
+      <label class="form-check"><input class="form-check-input" type="radio" name="length" value="sense"> 意味のまとまり <span class="note">文の終わりと話者で分ける</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="length" value="short"> 短い <span class="note">元の字幕のまま</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="length" value="standard"> 標準 <span class="note">7秒まで</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="length" value="long"> 長い <span class="note">15秒まで</span></label>
+    </fieldset>
+    <label class="field">同時に出す数
+      <select class="form-select" name="count">
+        <option value="1">今の字幕だけ</option>
+        <option value="2">1つ前も残す</option>
+        <option value="3">2つ前まで残す</option>
+      </select>
+    </label>
+    <label class="field">話し終わってから残す時間 <output name="linger-value"></output>
+      <input class="form-range" type="range" name="linger" min="0" max="8" step="0.5">
+    </label>
+    <fieldset>
+      <legend>字幕の一覧を開く場所</legend>
+      <div class="places">
+        <button type="button" class="btn btn-outline-secondary" data-list="left">画面の左</button>
+        <button type="button" class="btn btn-outline-secondary" data-list="inside">動画の中</button>
+        <button type="button" class="btn btn-outline-secondary" id="open-side">サイドパネル</button>
+        <button type="button" class="btn btn-outline-secondary" id="open-tab">別のタブ</button>
+      </div>
+    </fieldset>
+  </section>
+
+  <section id="look" role="tabpanel" aria-labelledby="tab-look" hidden>
+    <label class="field">書体
+      <select class="form-select" name="font">
+        <option value="gothic">ゴシック</option>
+        <option value="ud">UD ゴシック</option>
+        <option value="round">丸ゴシック</option>
+        <option value="mincho">明朝</option>
+        <optgroup id="fonts" label="このPCの書体"></optgroup>
+      </select>
+    </label>
+    <label class="field">太さ
+      <select class="form-select" name="weight">
+        <option value="400">標準</option>
+        <option value="500">やや太い</option>
+        <option value="700">太い</option>
+      </select>
+    </label>
+    <label class="field">文字の大きさ <output name="size-value"></output>
+      <input class="form-range" type="range" name="size" min="60" max="200" step="5">
+    </label>
+    <fieldset>
+      <legend>色</legend>
+      <div class="colors">
+        <label>原文 <input class="form-control form-control-color" type="color" name="sourceColor"></label>
+        <label>訳 <input class="form-control form-control-color" type="color" name="targetColor"></label>
+        <label>背景 <input class="form-control form-control-color" type="color" name="boxColor"></label>
+      </div>
+      <p id="contrast" class="note" role="status" hidden></p>
+      <label class="field">背景の濃さ <output name="boxOpacity-value"></output>
+        <input class="form-range" type="range" name="boxOpacity" min="0" max="100" step="2">
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>話している単語</legend>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" type="radio" name="highlight" value="fill"> 塗る</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="highlight" value="underline"> 下線</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="highlight" value="color"> 文字の色</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="highlight" value="none"> 示さない</label>
+      </div>
+      <div class="colors"><label>示す色 <input class="form-control form-control-color" type="color" name="highlightColor"></label></div>
+    </fieldset>
+    <fieldset>
+      <legend>字幕の位置</legend>
+      <label class="field">下から <output name="bottom-value"></output>
+        <input class="form-range" type="range" name="bottom" min="1" max="92" step="1">
+      </label>
+      <label class="field">左から <output name="x-value"></output>
+        <input class="form-range" type="range" name="x" min="2" max="98" step="1">
+      </label>
+    </fieldset>
+    <button type="button" class="btn btn-outline-secondary" id="reset-look">見た目を最初の設定に戻す</button>
+    <fieldset>
+      <legend>一覧とページの明るさ</legend>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" type="radio" name="theme" value="auto" data-server> 自動</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="theme" value="light" data-server> ライト</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="theme" value="dark" data-server> ダーク</label>
+      </div>
+    </fieldset>
+  </section>
+
+  <section id="learn" role="tabpanel" aria-labelledby="tab-learn" hidden>
+    <fieldset>
+      <legend>訳の質</legend>
+      <label class="form-check"><input class="form-check-input" type="radio" name="translator" value="local" data-server> 速い <span class="note">このPCの中で訳す。英語から日本語だけ</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="translator" value="high" data-server> 高い <span class="note">前後の会話を読んで訳す</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="translator" value="best" data-server> 最高 <span class="note">いちばん良いモデルで訳す。利用枠を多く使う</span></label>
+      <label class="form-check"><input class="form-check-input" type="radio" name="translator" value="off" data-server> 訳さない</label>
+      <p class="note" id="translator-note"></p>
+    </fieldset>
+    <label class="form-check"><input class="form-check-input" type="checkbox" name="speakers" data-server> 声で話者を聞き分ける <span class="note">音声を一時的に取得し、このPCの中で判定する</span></label>
+    <label class="form-check" id="keep-history" hidden><input class="form-check-input" type="checkbox" name="keep" data-server> <span></span></label>
+    <a href="http://127.0.0.1:4820/#settings" target="_blank">言語、履歴、Git、Hermes の設定を開く</a>
+  </section>
+
+  <section id="video" role="tabpanel" aria-labelledby="tab-video" hidden>
+    <p id="title">YouTube の動画を開いてください</p>
+    <div id="controls" class="stack tight" hidden>
+      <button type="button" class="btn btn-outline-secondary" id="read">今の場面の字幕を読む</button>
+      <button type="button" class="btn btn-outline-secondary" id="practice">この動画で練習する</button>
+      <button type="button" class="btn btn-outline-secondary" id="complete">最後まで字幕を作る</button>
+      <button type="button" class="btn btn-outline-secondary" id="capture">再生中の音声から字幕を作る</button>
+      <p class="note">音声から作る字幕は、再生した部分だけです。</p>
+    </div>
+    <h2>キー操作</h2>
+    <dl>
+      <dt>Alt + ,</dt><dd>今の字幕の頭に戻る。続けて押すと1つ前へ</dd>
+      <dt>Alt + .</dt><dd>次の字幕へ</dd>
+      <dt>Alt + R</dt><dd>字幕を隠して、直前の一言を 0.8× で聞き直す</dd>
+      <dt>Alt + M</dt><dd>今の場面を今日の復習に入れる</dd>
+      <dt>Alt + Shift + P</dt><dd>今の字幕をフレーズに保存</dd>
+      <dt>Alt + Shift + S</dt><dd>字幕を出す・消す</dd>
+    </dl>
+  </section>
+
+  <nav class="bar" aria-label="ページ">
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="phrases">フレーズ集</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="review">今日の復習</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="history">視聴履歴</button>
   </nav>
-</main>
+</form>
+<script src="voices.js"></script>
+<script src="timing.js"></script>
 <script src="shared.js"></script>
+<script src="caption.js"></script>
 <script src="popup.js"></script>
 </html>

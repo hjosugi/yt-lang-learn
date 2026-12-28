@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import quality
 from .ai import AIError, lang_name
 from .text import Unit
 
@@ -61,6 +62,11 @@ def check(value, rows):
     return result
 
 
+def plain(row):
+    """Nothing but this machine's own translation so far."""
+    return quality.rank(row["engine"]) <= quality.rank(quality.LOCAL)
+
+
 def letters(text):
     return re.sub(r"[^\w]+", "", text.casefold())
 
@@ -81,12 +87,12 @@ def run(store, video_id, engine, limit=1, say=print, from_ms=0, chunk=CHUNK):
     i = 0
     while i < len(rows) and (limit == 0 or calls < limit):
         row = rows[i]
-        if row["start"] < from_ms or row["engine"] not in ("", "local"):
+        if row["start"] < from_ms or not plain(row):
             i += 1
             continue
         end = i
         chars = 0
-        while end < len(rows) and end < i + chunk and rows[end]["engine"] in ("", "local"):
+        while end < len(rows) and end < i + chunk and plain(rows[end]):
             chars += len(rows[end]["text"])
             if end > i and chars > 7000:
                 break

@@ -9,11 +9,11 @@ from collections import deque
 from dataclasses import dataclass
 
 from . import ai as ai_module
-from . import localmt, timing
+from . import localmt, quality, speakers, timing, turns
 from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
-from .text import Word, base_lang, overlay, target_for, to_units
+from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
 from .youtube import Look, YouTubeError, cached_audio, download_audio
 
 WATCHING = 90  # seconds after the last report that a video still counts as being watched
@@ -41,6 +41,10 @@ class Engine:
         self.listener = listener or Listener()
         self._look = look
         self.japanese = localmt.Japanese()
+        self.voices = speakers.Voices()
+        self._voice_audio: set[str] = set()  # sound kept only until the voices are told apart
+        self._sound_locks: dict[str, threading.Lock] = {}
+        self._heard_live: queue.Queue = queue.Queue(maxsize=8)
         self._model_retry = 0.0
         self._epoch: dict[str, int] = {}
         self.views: dict[str, Viewing] = {}
@@ -57,7 +61,7 @@ class Engine:
         self._threads: list[threading.Thread] = []
 
     def start(self) -> None:
-        for loop in (self._listen_loop, self._live_loop, self._ai_loop):
+        for loop in (self._listen_loop, self._live_loop, self._ai_loop, self._draft_loop, self._voice_loop):
             thread = threading.Thread(target=loop, daemon=True, name=loop.__name__)
             thread.start()
             self._threads.append(thread)
@@ -68,6 +72,10 @@ class Engine:
         self.wake()
         for thread in self._threads:
             thread.join(timeout=60)
+        self.voices.close()
+        for video_id in list(self._voice_audio):
+            self._voice_audio.discard(video_id)
+            self._clear_audio(video_id)
 
     # ---- what the browser tells us ---------------------------------------------------
 
@@ -76,7 +84,8 @@ class Engine:
     ) -> None:
         """Called every few seconds during playback."""
         self.store.touch_video(video_id, title, channel, duration)
-        if watched > 0 or playing:  # even a few seconds belong in the history
+        if (watched > 0 or playing) and self.store.keeps_history(self.store.video(video_id)):
+            # even a few seconds belong in the history
             self.store.record_watch(video_id, pos, watched)
         with self._lock:
             view = self.views.setdefault(video_id, Viewing())
@@ -163,9 +172,13 @@ class Engine:
             self._wake.wait(1.0)
 
     def _say(self, video_id: str, topic: str, message: str) -> None:
+        """What the viewer should know now. Subtitles that simply work need no words: pass ""."""
         current = self.status.setdefault(video_id, {})
-        if current.get(topic) != message:
-            current[topic] = message
+        if current.get(topic, "") != message:
+            if message:
+                current[topic] = message
+            else:
+                current.pop(topic, None)
             self.store.bump(video_id)
 
     def target(self, video: dict) -> str:
@@ -183,7 +196,7 @@ class Engine:
         video = self.store.video(video_id)
         if (
             self.japanese.model is None
-            and self.store.settings()["ai"] == "local"
+            and self.store.settings()["ai"] != "off"
             and (not video or not video["lang"] or localmt.supports(video["lang"], self.target(video)))
         ):
             threading.Thread(target=self.japanese.warm, daemon=True).start()
@@ -221,6 +234,8 @@ class Engine:
                 video = self.store.video(video_id)
                 if look.lang and not video["source"]:
                     self.store.set_video(video_id, lang=look.lang)
+                if not video["lang"]:
+                    self.store.drop_unwanted_views(video_id)
             spoken = look.spoken_track()
             if not spoken or not spoken[1]:
                 if thorough or epoch != self._epoch.get(video_id, 0):
@@ -233,13 +248,14 @@ class Engine:
                 return getattr(look, "quick", False) and not look.live.startswith(("is_", "post_"))
             source, units = spoken
             word_times = getattr(look, "last_words", [])
+            begins = getattr(look, "last_turns", set())
             target = self.target(video | {"lang": look.lang})
             human, warning = None, ""
             try:
                 if target and base_lang(target) != base_lang(look.lang):
                     human = look.human_track(target)
             except YouTubeError:
-                warning = "。訳の取得に失敗したため原文から始めます"
+                warning = "投稿者の訳を取得できなかったため、原文から訳します"
             with self._lock, self.store.transaction():
                 if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
                     return False
@@ -247,6 +263,7 @@ class Engine:
                     self._epoch[video_id] = epoch + 1
                     self.store.drop_subtitles(video_id)
                     self.store.add_units(video_id, units)
+                turns.save(self.store, video_id, begins)
                 if word_times:
                     timing.save(self.store, video_id, word_times, "youtube", replace=True)
                 self.store.set_video(video_id, source=source, lang=look.lang, checked_at=now())
@@ -255,8 +272,8 @@ class Engine:
                     if cues:
                         self.store.run("DELETE FROM cues WHERE video_id=? AND target=?", video_id, target)
                         self.store.add_cues(video_id, target, cues, "youtube")
-                kind = "投稿者の字幕" if source.startswith("manual") else "YouTube の自動字幕"
-                self._say(video_id, "subs", f"{kind} ({source.split(':')[1]}){warning}")
+                self._say(video_id, "subs", warning)
+                self._say(video_id, "asr", "")
             self._clear_audio(video_id)
         except Exception as error:
             if not thorough and epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
@@ -346,6 +363,7 @@ class Engine:
         if sure > 0.9 or (sure > 0.7 and len(words) >= 5) or count >= 2:
             self._speech_hint.pop(vid, None)
             self.store.set_video(vid, lang=lang)
+            self.store.drop_unwanted_views(vid)
             return lang
         return ""
 
@@ -390,6 +408,8 @@ class Engine:
                 if known
                 else "原文を表示中です。翻訳する言語を判定しています。",
             )
+        if settings["speakers"] == "on" and 0.9 <= rate <= 1.1 and not self._heard_live.full():
+            self._heard_live.put((video_id, epoch, start, samples))
         self.wake()
 
     def _fill_gaps(self, video_id, words, lang):
@@ -465,6 +485,8 @@ class Engine:
 
     def _clear_audio(self, video_id):
         """A selected movie and unrelated files must survive completion or removal."""
+        if video_id in self._voice_audio:
+            return  # still being listened to for the speakers
         for item in cached_audio(video_id, data_dir() / "audio", include_partial=True):
             if self.store.row("SELECT 1 FROM media WHERE path=?", str(item.resolve())):
                 continue
@@ -473,15 +495,93 @@ class Engine:
             except OSError:
                 self._say(video_id, "asr", "音声の一時ファイルを削除できませんでした")
 
-    def _sound_of(self, video_id: str):
+    def _sound_of(self, video_id: str, quiet: bool = False):
         # A completed offline video is already the best local source.
         if saved := self.store.media(video_id):
             return saved
 
         def progress(part: float) -> None:
-            self._say(video_id, "asr", f"音声を取得しています ({int(part * 10) * 10}%)")
+            if not quiet:
+                self._say(video_id, "asr", f"音声を取得しています ({int(part * 10) * 10}%)")
 
-        return download_audio(video_id, data_dir() / "audio", progress)
+        with self._lock:
+            lock = self._sound_locks.setdefault(video_id, threading.Lock())
+        with lock:  # recognition and speakers may want the same file at the same time
+            return download_audio(video_id, data_dir() / "audio", progress)
+
+    # ---- speakers --------------------------------------------------------------------
+
+    def next_voice_slot(self, video: dict, view: Viewing, settings: dict) -> int | None:
+        """The next minute in which voices are told apart: what is being said, then what follows."""
+        if (
+            not video["duration"]
+            or not video["source"]
+            or video["live"] in ("is_live", "is_upcoming", "post_live")
+        ):
+            return None
+        done = {r["slot"] for r in self.store.rows("SELECT slot FROM voiced WHERE video_id=?", video["id"])}
+        size = speakers.SLOT_MS
+        total = -(-video["duration"] * 1000 // size)
+        here = min(view.pos // size, total - 1)
+        ahead = (view.pos + settings["ai_ahead_min"] * 60_000) // size
+        order = range(here, total if view.everything else min(total, ahead + 1))
+        slot = next((s for s in order if s not in done), None)
+        if slot is None and view.everything:
+            slot = next((s for s in range(total) if s not in done), None)
+        return slot
+
+    def _voice_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                if not self._voice_next():
+                    self._pause()
+            except Exception as error:  # subtitles matter more than labels: note it and go on
+                print(f"ytll: speakers: {error}", flush=True)
+                self.stop.wait(30)
+
+    def _voice_next(self) -> bool:
+        try:
+            video_id, epoch, start, samples = self._heard_live.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            found = self.voices.analyse(samples)
+            with self._lock:
+                if epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
+                    speakers.link(self.store, video_id, start, found)
+            return True
+        settings = self.store.settings()
+        # Old videos that only get their text completed are nobody's to listen to now.
+        watched = self._watched(for_audio=True)
+        for video_id in self._voice_audio - {video_id for video_id, _ in watched}:
+            self._voice_audio.discard(video_id)
+            video = self.store.video(video_id)
+            # Recognition clears the sound itself once it has heard everything.
+            if not video or not video["source"].startswith(("asr", "live")):
+                self._clear_audio(video_id)
+        if settings["speakers"] == "off":
+            return False
+        for video_id, view in watched:
+            video = self.store.video(video_id)
+            if not video or video_id in self._fetching:
+                continue
+            slot = self.next_voice_slot(video, view, settings)
+            key = (video_id, "voice", slot)
+            if slot is None or self._tries.get(key, 0) >= MAX_TRIES:
+                continue
+            epoch = self._epoch.get(video_id, 0)
+            try:
+                self._voice_audio.add(video_id)
+                audio = self._sound_of(video_id, quiet=True)
+                found = self.voices.analyse(read_pcm(audio, slot * speakers.SLOT_MS, speakers.SLOT_MS))
+            except Exception:
+                self._tries[key] = self._tries.get(key, 0) + 1
+                raise
+            with self._lock:
+                if epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
+                    speakers.link(self.store, video_id, slot * speakers.SLOT_MS, found, slot)
+            return True
+        return False
 
     def listen_slot(self, video: dict, slot: int, audio, model: str) -> None:
         video_id = video["id"]
@@ -520,23 +620,40 @@ class Engine:
 
     # ---- correcting and translating --------------------------------------------------
 
-    def next_batch(self, video: dict, view: Viewing, settings: dict, size: int) -> list | None:
-        """Consecutive units without a finished cue, or None while it is better to wait."""
+    def next_batch(
+        self, video: dict, view: Viewing, settings: dict, size: int, draft: bool = False
+    ) -> list | None:
+        """Consecutive units without a finished cue, or None while it is better to wait.
+
+        A `draft` is made on this machine where nothing is translated yet, until the agent answers.
+        """
         video_id, target = video["id"], self.target(video)
+        local = draft or settings["ai"] == "local"
+        below = 0 if draft else quality.wanted(settings)
+
+        def untried(units: list) -> list:
+            return [u for u in units if draft or self._tries.get((video_id, target, u.start), 0) < MAX_TRIES]
+
         ahead = settings["ai_ahead_min"] * 60_000
         begin = max(0, view.pos - BEHIND_MS)
         # Start when half the lead is used up, then take a full batch: a few large calls
         # instead of one call for every line that comes into range.
-        near = self.store.pending_units(video_id, target, begin, view.pos + ahead // 2)
-        near = [u for u in near if self._tries.get((video_id, target, u.start), 0) < MAX_TRIES]
-        if settings["ai"] == "local":  # small batches cost nothing extra here: begin with what is being said
-            soon = [u for u in near if u.end > view.pos and u.start < view.pos + 20_000]
-            if soon:
-                near, size = soon, FIRST_LINES
-        whole = view.everything or (view.local_text and settings["ai"] == "local")
+        near = untried(self.store.pending_units(video_id, target, begin, view.pos + ahead // 2, below))
+        if local:  # small batches cost nothing extra here: begin with what is being said
+            soon = (i for i, u in enumerate(near) if u.end > view.pos and u.start < view.pos + 20_000)
+            at = next(soon, None)
+            if at is not None:
+                # After a jump into the middle of a sentence, go back to where it began.
+                for before in reversed(near[max(0, at - 3) : at]):
+                    if near[at].start - before.end >= 900 or SENTENCE_END.search(before.text):
+                        break
+                    at -= 1
+                near, size = near[at:], FIRST_LINES
+        whole = not draft and (view.everything or (view.local_text and settings["ai"] == "local"))
         if not near and whole:
-            near = self.store.pending_units(video_id, target, 0, 1 << 60)
-            near = [u for u in near if self._tries.get((video_id, target, u.start), 0) < MAX_TRIES]
+            if not view.everything:
+                below = 0  # catching up on a whole video never redoes what it already has
+            near = untried(self.store.pending_units(video_id, target, 0, 1 << 60, below))
         if not near:
             self._first_pending.pop(video_id, None)
             return None
@@ -553,21 +670,24 @@ class Engine:
         if not rows:
             return None
         waiting = {
-            u.start: u for u in self.store.pending_units(video_id, target, first, rows[-1]["start"] + 1)
+            u.start: u
+            for u in self.store.pending_units(video_id, target, first, rows[-1]["start"] + 1, below)
         }
         batch = []
         for row in rows:
             start = row["start"]
-            if start not in waiting or self._tries.get((video_id, target, start), 0) >= MAX_TRIES:
+            if start not in waiting or not untried([waiting[start]]):
                 break
             batch.append(waiting[start])
         if not batch:
             return None
+        if local:
+            return batch
         growing = (
             video["live"] in ("is_live", "is_upcoming", "post_live")
             or self.next_slot(video, view, settings) is not None
         )
-        if growing and settings["ai"] != "local" and len(batch) < min(size, 30):
+        if growing and len(batch) < min(size, 30):
             # More is on its way. Wait a little for whole sentences, less when we are already late.
             since = self._first_pending.setdefault(video_id, time.monotonic())
             patience = 6 if video["source"].startswith("live") or batch[0].start < view.pos + 20_000 else 40
@@ -584,6 +704,31 @@ class Engine:
             except Exception as error:  # keep the loop alive whatever a video contains
                 print(f"ytll: ai loop: {error}", flush=True)
                 time.sleep(2)
+
+    def _draft_loop(self) -> None:
+        """While an agent is working, a plain local translation is better than none."""
+        while not self.stop.is_set():
+            try:
+                if not self._draft_next():
+                    self._pause()
+            except Exception as error:
+                print(f"ytll: drafts: {error}", flush=True)
+                self.stop.wait(30)
+
+    def _draft_next(self) -> bool:
+        settings = self.store.settings()
+        if settings["ai"] in ("local", "off") or not localmt.installed():
+            return False
+        for video_id, view in self._watched():
+            video = self.store.video(video_id)
+            if not video or not video["source"] or video_id in self._fetching:
+                continue
+            if not localmt.supports(video["lang"], self.target(video)):
+                continue
+            if batch := self.next_batch(video, view, settings, ai_module.BATCH["local"], draft=True):
+                self._translate_here(video, batch)
+                return True
+        return False
 
     def _retire(self, video_id, video, view, settings):
         if not (view.local_text or view.everything) or self.fetching(video_id):
@@ -638,35 +783,37 @@ class Engine:
         return False
 
     def translate(self, video: dict, batch: list, choice: str) -> None:
+        if choice == "local":
+            return self._translate_here(video, batch)
         video_id, target = video["id"], self.target(video)
         epoch = self._epoch.get(video_id, 0)
-        if choice == "local":
-            if not localmt.supports(video["lang"], target):
-                raise AIError("端末内翻訳は英語から日本語に対応しています")
-            self._say(video_id, "ai", "端末内で英語を日本語に訳しています")
-            try:
-                result = self.japanese.translate(batch)
-            except AIError as error:
-                self._model_retry = time.monotonic() + 60
-                self._say(video_id, "ai", str(error))
-                return
-            with self._lock:
-                if epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
-                    self.store.add_cues(video_id, target, result, "local")
-                    self._say(video_id, "ai", "端末内の自動翻訳（英語 → 日本語）")
-            return
+        settings = self.store.settings()
         before = [u.text for u in self.store.units(video_id, batch[0].start - 20_000, batch[0].start)][-4:]
         after = [u.text for u in self.store.units(video_id, batch[-1].start + 1, batch[-1].start + 15_000)][
             :3
         ]
-        self._say(video_id, "ai", "字幕を整えて翻訳しています")
+        earlier = tuple(
+            (cue["text"], cue["tr"])
+            for cue in self.store.cues(video_id, target, max(0, batch[0].start - 30_000), batch[0].start)
+            if cue["tr"] and quality.rank(cue["engine"]) > quality.rank(quality.LOCAL)
+        )[-4:]
+        level = settings["ai_quality"]
         try:
             provider, cues = self.ai.ask(
                 choice,
                 lambda _provider: ai_module.cue_prompt(
-                    batch, before, after, video["lang"], target, open_end=bool(after) and len(batch) >= 8
+                    batch,
+                    before,
+                    after,
+                    video["lang"],
+                    target,
+                    open_end=bool(after) and len(batch) >= 8,
+                    turns=turns.starts(self.store, video_id, batch[0].start, batch[-1].end),
+                    about=" / ".join(filter(None, (video["title"], video["channel"]))),
+                    earlier=earlier,
                 ),
                 lambda value: ai_module.read_cues(value, batch),
+                level,
             )
         except ai_module.MuseBusy as error:
             self._say(video_id, "ai", str(error))
@@ -680,12 +827,41 @@ class Engine:
         with self._lock:
             if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
                 return
-            self.store.add_cues(video_id, target, cues, provider)
-        done = {u.start for u in self.store.pending_units(video_id, target, batch[0].start, batch[-1].end)}
-        for start in done:
-            key = (video_id, target, start)
+            self.store.add_cues(video_id, target, cues, quality.name(provider, level))
+        rank = quality.wanted(settings)
+        for unit in self.store.pending_units(video_id, target, batch[0].start, batch[-1].end, rank):
+            key = (video_id, target, unit.start)
             self._tries[key] = self._tries.get(key, 0) + 1
-        self._say(video_id, "ai", f"{provider} で整えた字幕を表示しています")
+        self._say(video_id, "ai", "")
+
+    def _translate_here(self, video: dict, batch: list) -> None:
+        """Translate on this machine, a sentence at a time."""
+        video_id, target = video["id"], self.target(video)
+        epoch = self._epoch.get(video_id, 0)
+        if not localmt.supports(video["lang"], target):
+            raise AIError("端末内翻訳は英語から日本語に対応しています")
+        groups = sentences(batch, turns.starts(self.store, video_id, batch[0].start, batch[-1].end))
+        tail = batch[-1]
+        if len(groups) > 1 and not SENTENCE_END.search(tail.text):
+            if self.store.units(video_id, tail.start + 1, tail.end + 900):
+                groups.pop()  # its other half comes with the next batch
+        whole = [Unit(g[0].start, g[-1].end, join_text([u.text for u in g], video["lang"])) for g in groups]
+        try:
+            result = self.japanese.translate(whole)
+        except AIError as error:
+            self._model_retry = time.monotonic() + 60
+            self._say(video_id, "ai", str(error))
+            return
+        with self._lock:
+            if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
+                return
+            # An agent may have finished the same lines meanwhile.
+            rank = quality.rank(quality.LOCAL)
+            left = self.store.pending_units(video_id, target, batch[0].start, tail.end, rank)
+            waiting = {u.start for u in left}
+            result = [(cue, tr) for cue, tr in result if cue.start in waiting]
+            self.store.add_cues(video_id, target, result, quality.LOCAL)
+            self._say(video_id, "ai", "")
 
     def prepare(self, video_id: str, say=print) -> None:
         """Run one foreground job. No polling of a worker that may have exhausted its retries."""
@@ -722,7 +898,7 @@ class Engine:
         while True:
             names = self.ai.candidates(settings["ai"])
             if not names:
-                if self.store.pending_units(video_id, target, 0, 1 << 60):
+                if self.store.pending_units(video_id, target, 0, 1 << 60, quality.wanted(settings)):
                     raise AIError(
                         self.status.get(video_id, {}).get("ai")
                         or "原文を保存しました。設定した AI の利用状況を確認してください"
@@ -821,29 +997,5 @@ class Engine:
         self._say(video_id, "phrases", f"フレーズの候補を {saved} 件追加しました")
         return saved
 
-    def save_phrase(
-        self, video_id: str | None, start: int, end: int, text: str, tr: str,
-        context: str = "", note: str = "", origin: str = "user", learning: bool = True,
-    ) -> int | None:  # fmt: skip
-        text = " ".join(text.split())[:500]
-        if not text:
-            raise ValueError("保存する文がありません")
-        with self.store.transaction():
-            lang = (self.store.video(video_id) or {}).get("lang", "") if video_id else ""
-            found = self.store.row(
-                "SELECT id, learning FROM phrases WHERE video_id IS ? AND start=? AND text=?",
-                video_id,
-                start,
-                text,
-            )
-            if found:
-                if learning and not found["learning"]:
-                    self.store.run("UPDATE phrases SET learning=1, due_at=? WHERE id=?", now(), found["id"])
-                    return found["id"]
-                return None
-            return self.store.run(
-                "INSERT INTO phrases(video_id,start,end,lang,text,tr,context,note,origin,learning,created_at,due_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                video_id, start, end, lang, text, tr.strip()[:500], context[:1000], note[:500], origin,
-                int(learning), now(), now(),
-            )  # fmt: skip
+    def save_phrase(self, *args, **kwargs) -> int | None:
+        return self.store.save_phrase(*args, **kwargs)

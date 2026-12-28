@@ -192,16 +192,6 @@ export async function reader(root, video, offline, at) {
     true,
   )
   const compare = action("場面を聞き比べる", () => compareScenes(selection, current.scene), false, true)
-  const miss = action(
-    "聞き逃しを残す",
-    async () => {
-      const point = Math.min(current.scene.end, current.scene.start + 900)
-      await api("/api/videos/" + id + "/miss", { pos: point })
-      say("聞き逃しを復習に追加しました。")
-    },
-    false,
-    true,
-  )
   const before = action(
     "前のページ",
     () => load({ offset: Math.max(0, page.offset - page.size) }),
@@ -355,7 +345,7 @@ export async function reader(root, video, offline, at) {
       hand.append(choices)
     }
     if (offline) hand.append(el("label.bar", {}, follow, "次の区間も続けて再生"))
-    hand.append(selectedText, el("div.bar", {}, controls.choose, save, compare, miss, explain, edit))
+    hand.append(selectedText, el("div.bar", {}, controls.choose, save, compare, explain, edit))
     if (follow.checked) queueMicrotask(preload)
     if (play) {
       if (seek !== null) controls.fromWord(seek)
@@ -375,6 +365,15 @@ export async function reader(root, video, offline, at) {
   }
 
   function row(item, i) {
+    const name = page.speakers[item.speaker]
+    const before = page.rows[i - 1]
+    // Name a person where they begin to speak. Without voices, a dash marks another person.
+    const who =
+      name && (item.turn || before?.speaker !== item.speaker)
+        ? el("span.voice-name", {}, name)
+        : !name && item.turn
+          ? el("span.voice-name", { "aria-label": "別の話者" }, "–")
+          : null
     const original = el("span.original", { lang: video.lang, dir: "auto" })
     YtllTime.paint(original, item.text, item.words, search.value.trim())
     if (offline && item.words?.length) original.classList.add("seekable")
@@ -397,11 +396,16 @@ export async function reader(root, video, offline, at) {
         },
       },
       time,
-      el("span.line-text", {}, original, tr),
+      el("span.line-text", {}, who, original, tr),
       icon("play"),
     )
     button.title = "この区間を再生"
-    return el("li", {}, button)
+    const line = el("li", {}, button)
+    if (name) {
+      line.classList.add("voice")
+      YtllVoice.paint(line, item.speaker)
+    }
+    return line
   }
 
   async function load(params = {}, play = false) {

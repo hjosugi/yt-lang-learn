@@ -6,7 +6,7 @@ import json
 import re
 from bisect import bisect_right
 
-from . import timing
+from . import timing, turns
 from .text import SENTENCE_END, join_text
 
 SIZE = 7
@@ -44,6 +44,8 @@ def read_groups(cues, lang, target):
                 and row["end"] - previous["start"] <= 10_000
                 and len(row["text"]) + len(previous["text"]) <= 128
                 and bool(row["tr"]) == bool(previous["tr"])
+                and not row.get("turn")
+                and row.get("speaker") == previous.get("speaker")
             ):
                 if "parts" not in previous:
                     previous["parts"] = [previous.copy()]
@@ -67,7 +69,7 @@ def _transcript(store, video, target, raw):
     key = ("reader", video["id"], video["rev"], video["added_at"], target, raw)
 
     def collect():
-        cues = store.cues(video["id"], target)
+        cues = turns.annotate(store, video["id"], store.cues(video["id"], target))
         rows = cues if raw else read_groups(cues, video["lang"], target)
         return len(cues), rows, [searchable(r) for r in rows]
 
@@ -149,6 +151,7 @@ def window(store, video, target, *, query="", at=None, offset=None, raw=False):
             item.setdefault("notes", []).append(note)
     return {
         "rows": rows,
+        "speakers": turns.names(store, vid),
         "offset": offset,
         "index": chosen - offset,
         "count": len(source),

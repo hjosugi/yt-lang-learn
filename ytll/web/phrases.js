@@ -27,7 +27,23 @@ export async function showPhrases() {
     timer,
     offset = 0,
     size = 20
-  main.replaceChildren(el("div.bar.apart", {}, el("h1", {}, "フレーズ"), study), search, filters, list, pager)
+  const deliver = action("表示中のフレーズを Hermes に送る", async () => {
+    const { sent } = await api("/api/hermes/send", { ids: shown })
+    say(`${sent}件を Hermes から送りました。`)
+  })
+  let shown = []
+  deliver.hidden = true
+  api("/api/connections").then(
+    ({ hermes }) => (deliver.hidden = !hermes),
+    () => {},
+  )
+  main.replaceChildren(
+    el("div.bar.apart", {}, el("h1", {}, "フレーズ"), el("div.bar", {}, deliver, study)),
+    search,
+    filters,
+    list,
+    pager,
+  )
 
   function closePlayer() {
     if (!current) return
@@ -178,6 +194,9 @@ export async function showPhrases() {
     if (seq !== ticket || signal.aborted) return
     closePlayer()
     const { items, counts, scope, now } = data
+    shown = items.map((item) => item.id)
+    deliver.disabled = !shown.length
+    deliver.setAttribute("aria-disabled", String(!shown.length))
     offset = data.offset
     size = data.size
     // The initial choice follows the contents. Explicit filters stay put after editing a row.

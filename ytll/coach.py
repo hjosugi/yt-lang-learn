@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from . import quality
 from .ai import AIError, lang_name
 from .db import Store
 from .text import Unit, join_text, target_for
@@ -133,7 +134,10 @@ def save(store, items, results):
                 nuance,
                 hint,
             )
-            if row["engine"] in ("", "local") and len(data.get("parts", [row])) == 1:
+            if (
+                quality.rank(row["engine"]) <= quality.rank(quality.LOCAL)
+                and len(data.get("parts", [row])) == 1
+            ):
                 store.add_cues(
                     vid, target, [(Unit(row["start"], row["end"], row["text"]), translation)], "muse"
                 )
