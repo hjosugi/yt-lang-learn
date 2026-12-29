@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 from .db import Store
 
 SKILLS = Path(__file__).resolve().parent.parent / ".agents" / "skills"
-TARGET = re.compile(r"[a-z][a-z_-]{1,20}(?::[^\s:]{1,60}){0,2}")
+TARGET = re.compile(r"""[a-z][a-z_-]{1,20}(?::[^\s:'"\\]{1,60}){0,2}""")
 MOST = 20
 
 
@@ -47,7 +48,16 @@ def pick(store: Store, ids: list) -> list[dict]:
     return store.rows(f"SELECT * FROM phrases WHERE id IN ({marks}) ORDER BY due_at,id", *ids)
 
 
-def send(rows: list[dict], to: str) -> int:
+def _sender(host: str, to: str) -> list[str]:
+    """The chat may be connected to the Hermes of another machine, which SSH reaches."""
+    words = ["send", "--to", to, "--file", "-"]  # --quiet would also hide why it failed
+    if not host:
+        return [_program(), *words]
+    options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    return ["ssh", *options, "--", host, shlex.join(["hermes", *words])]
+
+
+def send(rows: list[dict], to: str, host: str = "") -> int:
     """`hermes send` delivers the text as it is. No model reads it."""
     if not TARGET.fullmatch(to):
         raise ValueError("送り先は telegram や telegram:チャットID の形で指定してください")
@@ -55,7 +65,7 @@ def send(rows: list[dict], to: str) -> int:
         raise ValueError("送るフレーズがありません")
     try:
         done = subprocess.run(
-            [_program(), "send", "--to", to, "--quiet", "--file", "-"],
+            _sender(host, to),
             input=message(rows),
             capture_output=True,
             text=True,
@@ -65,6 +75,8 @@ def send(rows: list[dict], to: str) -> int:
         raise ValueError("Hermes が60秒以内に答えませんでした") from error
     if done.returncode:
         detail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        if host and done.returncode == 255:  # ssh itself failed
+            raise ValueError(f"{host} に SSH でつなげませんでした: {detail}")
         raise ValueError(f"Hermes から送れませんでした: {detail}")
     return len(rows)
 

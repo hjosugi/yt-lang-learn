@@ -90,6 +90,7 @@ def look(work):
         node("browser-look.cjs", port, work)
         assert store.settings()["history_skip"] == "en"
         assert store.settings()["theme"] == "dark"
+        assert store.settings()["hermes_host"] == "nixos"
         assert store.settings()["ai"] == "auto" and store.settings()["ai_quality"] == "best"
         assert [p["text"] for p in store.rows("SELECT text FROM phrases")] == ["No."]
         assert store.row("SELECT name FROM speakers WHERE id=2")["name"] == "Bob"

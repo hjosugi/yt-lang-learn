@@ -379,9 +379,10 @@ def cmd_hermes(args) -> None:
     hermes.setup()
     if args.test:
         with closing(Store()) as store:
-            to = store.settings()["hermes_to"]
-            hermes.send(store.phrase_page("due", "", 0)["items"][:1], to)
-            print(f"{to} に1件送りました")
+            settings = store.settings()
+            to, host = settings["hermes_to"], settings["hermes_host"]
+            hermes.send(store.phrase_page("due", "", 0)["items"][:1], to, host)
+            print(f"{host or 'このPC'} の Hermes から {to} に1件送りました")
 
 
 def service_units(backup: bool) -> dict[str, str]:

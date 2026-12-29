@@ -130,6 +130,7 @@ DEFAULTS = {
     "git_auto": "on",
     "git_history": "off",  # viewing history is private: only on request
     "hermes_to": "telegram",  # where `hermes send` delivers phrases
+    "hermes_host": "",  # SSH name of the machine whose Hermes sends them; empty for this one
 }
 CHOICES = {
     "ai": {"local", "muse", "auto", "claude", "codex", "hermes", "off"},
@@ -142,7 +143,8 @@ CHOICES = {
     "git_auto": {"on", "off"},
     "git_history": {"on", "off"},
 }
-OPTIONAL = {"history_skip": 200, "git_dir": 400}  # may be empty; longest value
+OPTIONAL = {"history_skip": 200, "git_dir": 400, "hermes_host": 100}  # may be empty; longest value
+HOST = re.compile(r"(?:[a-z0-9_][\w.-]*@)?[a-z0-9][\w.-]*", re.ASCII | re.IGNORECASE)  # never an ssh option
 UNKNOWN = "und"  # the language of a video nobody could tell
 
 NEW_WATCH_AFTER = 30 * 60  # seconds without a report before the same video counts as a new viewing
@@ -318,6 +320,8 @@ class Store:
                     if any(not re.fullmatch("[a-z]{2,3}", code) for code in codes):
                         raise ValueError("言語の指定を確認してください")
                     value = ",".join(codes)
+                if key == "hermes_host" and value and not HOST.fullmatch(value):
+                    raise ValueError("Hermes が動く PC は nixos や user@nixos の形で指定してください")
             elif not isinstance(value, str) or not value.strip() or len(value) > 40:
                 raise ValueError(f"{key} の値が正しくありません")
             if key in CHOICES and value not in CHOICES[key]:

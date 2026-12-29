@@ -203,6 +203,8 @@ git -C ~/yt-notes remote add origin git@github.com:ユーザー名/yt-notes.git
 
 フレーズのページの「表示中のフレーズを Hermes に送る」は、`hermes send` で Telegram などに届けます。AI は使いません。送り先は「設定」の「Hermes」で変えられます。先に `hermes gateway setup` で送り先をつないでください。
 
+Telegram などをつないだ Hermes が別の PC にあるときは、「送信に使う PC」に SSH の接続先 (例: `nixos`) を入れます。`ssh nixos hermes send --list` がパスワードなしで通れば使えます。
+
 Hermes が別の PC で動いているときは、Git の記録先をその PC にも clone し、`.agents/skills/ytll-phrases` を `~/.hermes/skills/` に置けば、`phrases.tsv` を読んで答えます。
 
 ## 復習を定期的に知らせる (Hermes)

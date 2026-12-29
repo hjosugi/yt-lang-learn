@@ -588,7 +588,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_phrases(self) -> dict:
         rows = hermes.pick(self.store, self._body().get("ids"))
-        return {"sent": hermes.send(rows, self.store.settings()["hermes_to"])}
+        settings = self.store.settings()
+        return {"sent": hermes.send(rows, settings["hermes_to"], settings["hermes_host"])}
 
     def connections(self) -> dict:
         """What can be connected from this machine, for the settings page."""
@@ -598,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
             git = {"ready": False, "error": str(error)}
         if self.app.notes.error:
             git["error"] = self.app.notes.error
-        return {"git": git, "hermes": hermes.installed()}
+        return {"git": git, "hermes": bool(self.store.settings()["hermes_host"]) or hermes.installed()}
 
     def record_notes(self) -> dict:
         self._body()

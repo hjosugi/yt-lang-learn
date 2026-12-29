@@ -299,10 +299,26 @@ def test_phrases_go_to_hermes_and_git(port, tmp_path, monkeypatch):
     made = call(port, "POST", "/api/phrases", phrase)[1]["id"]
     assert call(port, "POST", "/api/hermes/send", {"ids": []})[0] == 400
     assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[1] == {"sent": 1}
-    assert (folder / "hermes.args").read_text().strip() == "send --to telegram --quiet --file -"
+    assert (folder / "hermes.args").read_text().strip() == "send --to telegram --file -"
     assert (folder / "hermes.text").read_text() == f"no shot\nありえない\nhttps://youtu.be/{VIDEO}?t=60"
     call(port, "POST", "/api/settings", {"hermes_to": "telegram; rm"})
     assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[0] == 400
+
+    ssh = folder / "ssh"  # what the other machine runs is the last word, read by its shell
+    ssh.write_text('#!/bin/sh\necho "$@" > "$0.args"\nfor last; do :; done\nexec sh -c "$last"\n')
+    ssh.chmod(0o755)
+    for host in ("-oProxyCommand=x", "a b", "a;b", "-x@nixos"):
+        assert call(port, "POST", "/api/settings", {"hermes_host": host})[0] == 400
+    call(port, "POST", "/api/settings", {"hermes_host": "nixos", "hermes_to": "discord:$(id)"})
+    assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[1] == {"sent": 1}
+    assert "-- nixos hermes send" in (folder / "ssh.args").read_text()
+    assert (folder / "hermes.args").read_text().strip() == "send --to discord:$(id) --file -"
+    assert (folder / "hermes.text").read_text().startswith("no shot\n")
+    program.write_text("#!/bin/sh\necho 'hermes send: Unknown platform' >&2\nexit 1\n")
+    assert "Unknown platform" in call(port, "POST", "/api/hermes/send", {"ids": [made]})[1]["error"]
+    ssh.write_text("#!/bin/sh\necho 'No route to host' >&2\nexit 255\n")
+    status, answer = call(port, "POST", "/api/hermes/send", {"ids": [made]})
+    assert status == 400 and "nixos に SSH" in answer["error"] and "No route" in answer["error"]
 
     assert call(port, "GET", "/api/connections")[1]["git"]["ready"] is False
     assert "フォルダー" in call(port, "POST", "/api/git/sync", {})[1]["error"]

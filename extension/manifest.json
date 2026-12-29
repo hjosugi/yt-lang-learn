@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "yt-lang-learn",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "YouTube に2言語の字幕を表示し、見た動画とフレーズをこの PC に残します。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5BlWiwVvg7H0diKSPryX0bUrlWRyRLz/aWNOZtYz2v0lzFwt8ouV5kwb+go8RyZzZ25PK8H8u7tQ5716XxOUvcEpKNVUhUiyst5LXDVhHJhhQLsOwhYLUX0LSI41CJ2ixt7bEvEtccMl5DHxPZngmAlfDCoNvPmV/URk75Xa5ESS9OmcK+JMBQpqdBqXe5XmovSDzF7o/V2LZTUcL9IiAPobHfx9CVH8hzhEZUMet40MzXqKxr2OXHA6PmyfMXcsc66np6si0Rz1ZheYLOJppSxF2222w/TXjy1FXBOfvY/TgMBDc1p9F9i264cQzPZbVk0WXV9CsQ8EQwOBSKx0PwIDAQAB",
   "minimum_chrome_version": "123",

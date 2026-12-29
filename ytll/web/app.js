@@ -451,14 +451,19 @@ async function showSettings() {
     ),
     group(
       "Hermes",
-      hermes
-        ? text(
-            "hermes_to",
-            "フレーズの送り先",
-            "telegram",
-            "hermes send の宛先です。例: telegram、discord:チャンネルID。フレーズのページから送れます。",
-          )
-        : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
+      text(
+        "hermes_host",
+        "送信に使う PC",
+        "このPC",
+        "別の PC の Hermes から送るときは、SSH の接続先を入れます。例: nixos。空なら、このPCの Hermes を使います。",
+      ),
+      text(
+        "hermes_to",
+        "フレーズの送り先",
+        "telegram",
+        "hermes send の宛先です。例: telegram、discord:チャンネルID。フレーズのページから送れます。",
+      ),
+      hermes ? null : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
       el("p.note", {}, "端末で ytll hermes を実行すると、Hermes との会話からフレーズ集と聞き取りを使えます。"),
     ),
   )
