@@ -22,6 +22,22 @@
 
   <section id="lines" role="tabpanel" aria-labelledby="tab-lines">
     <fieldset>
+      <legend>同時に出す字幕</legend>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" type="radio" name="count" value="1"> 1つ</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="count" value="2"> 2つ</label>
+        <label class="form-check"><input class="form-check-input" type="radio" name="count" value="3"> 3つ</label>
+      </div>
+      <fieldset id="advance" hidden>
+        <legend>切り替え方</legend>
+        <div class="bar">
+          <label class="form-check"><input class="form-check-input" type="radio" name="advance" value="page"> まとめて切り替える</label>
+          <label class="form-check"><input class="form-check-input" type="radio" name="advance" value="line"> 1つずつ送る</label>
+        </div>
+        <p class="note" id="advance-note"></p>
+      </fieldset>
+    </fieldset>
+    <fieldset>
       <legend>表示する行</legend>
       <div class="bar">
         <label class="form-check"><input class="form-check-input" type="checkbox" name="source"> 原文</label>
@@ -44,17 +60,10 @@
       <label class="form-check"><input class="form-check-input" type="radio" name="length" value="standard"> 標準 <span class="note">7秒まで</span></label>
       <label class="form-check"><input class="form-check-input" type="radio" name="length" value="long"> 長い <span class="note">15秒まで</span></label>
     </fieldset>
-    <label class="field">同時に出す数
-      <select class="form-select" name="count">
-        <option value="1">今の字幕だけ</option>
-        <option value="2">1つ前も残す</option>
-        <option value="3">2つ前まで残す</option>
-      </select>
-    </label>
     <label class="field">話し終わってから残す時間 <output name="linger-value"></output>
       <input class="form-range" type="range" name="linger" min="0" max="8" step="0.5">
     </label>
-    <fieldset>
+    <fieldset id="locations" disabled>
       <legend>字幕の一覧を開く場所</legend>
       <div class="places">
         <button type="button" class="btn btn-outline-secondary" data-list="left">画面の左</button>
@@ -62,29 +71,38 @@
         <button type="button" class="btn btn-outline-secondary" id="open-side">サイドパネル</button>
         <button type="button" class="btn btn-outline-secondary" id="open-tab">別のタブ</button>
       </div>
+      <label class="field">左の一覧の幅 <output name="listWidth-value"></output>
+        <input class="form-range" type="range" name="listWidth" min="260" max="960" step="1" aria-describedby="list-limit">
+      </label>
+      <p class="note" id="list-limit">画面の半分まで広がります。</p>
     </fieldset>
   </section>
 
   <section id="look" role="tabpanel" aria-labelledby="tab-look" hidden>
-    <label class="field">書体
-      <select class="form-select" name="font">
-        <option value="gothic">ゴシック</option>
-        <option value="ud">UD ゴシック</option>
-        <option value="round">丸ゴシック</option>
-        <option value="mincho">明朝</option>
-        <optgroup id="fonts" label="このPCの書体"></optgroup>
-      </select>
-    </label>
-    <label class="field">太さ
-      <select class="form-select" name="weight">
-        <option value="400">標準</option>
-        <option value="500">やや太い</option>
-        <option value="700">太い</option>
-      </select>
-    </label>
-    <label class="field">文字の大きさ <output name="size-value"></output>
-      <input class="form-range" type="range" name="size" min="60" max="200" step="5">
-    </label>
+    <div class="pair">
+      <label class="field">字幕の最大幅 <output name="captionWidth-value"></output>
+        <input class="form-range" type="range" name="captionWidth" min="50" max="100" step="1">
+      </label>
+      <label class="field">文字の大きさ <output name="size-value"></output>
+        <input class="form-range" type="range" name="size" min="60" max="200" step="5">
+      </label>
+      <label class="field">書体
+        <select class="form-select" name="font">
+          <option value="gothic">ゴシック</option>
+          <option value="ud">UD ゴシック</option>
+          <option value="round">丸ゴシック</option>
+          <option value="mincho">明朝</option>
+          <optgroup id="fonts" label="このPCの書体"></optgroup>
+        </select>
+      </label>
+      <label class="field">太さ
+        <select class="form-select" name="weight">
+          <option value="400">標準</option>
+          <option value="500">やや太い</option>
+          <option value="700">太い</option>
+        </select>
+      </label>
+    </div>
     <fieldset>
       <legend>色</legend>
       <div class="colors">

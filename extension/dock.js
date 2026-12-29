@@ -15,12 +15,12 @@ const YtllDock = (() => {
       background: light-dark(#f5f5f5, #212121); }
     h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
     .inside h2 { cursor: move; touch-action: none; }
-    button { padding: 4px 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit;
-      font: inherit; cursor: pointer; white-space: nowrap; }
+    button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid transparent;
+      border-radius: 6px; background: none; color: inherit; cursor: pointer; }
     button:hover { border-color: light-dark(#767676, #8c8c8c); }
     :focus-visible { outline: 2px solid light-dark(#c00000, #ff8a80); outline-offset: -2px; }
     .left.folded header { padding: 8px 0; align-items: start; justify-content: center; }
-    .left.folded header button { writing-mode: vertical-rl; padding: 12px 4px; }
+    .inside.folded header { padding: 4px; }
     iframe { display: block; width: 100%; height: 100%; border: 0; }
     .edge { position: absolute; touch-action: none; }
     .left .edge { inset: 0 0 0 auto; width: 8px; cursor: col-resize; }
@@ -40,10 +40,8 @@ const YtllDock = (() => {
 
   const clamp = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high))
 
-  function button(label, change) {
-    const node = document.createElement("button")
-    node.type = "button"
-    node.textContent = label
+  function button(label, icon, change) {
+    const node = ytllIconButton(label, icon)
     node.addEventListener("click", () => ytllSave(change()))
     return node
   }
@@ -126,10 +124,10 @@ const YtllDock = (() => {
     const header = document.createElement("header")
     const title = document.createElement("h2")
     title.textContent = "字幕の一覧"
-    const fold = button("たたむ", () => ({ listFolded: true }))
-    const open = button("字幕の一覧を開く", () => ({ listFolded: false }))
+    const fold = button("字幕の一覧をたたむ", place === "left" ? "collapse" : "fold", () => ({ listFolded: true }))
+    const open = button("字幕の一覧を開く", "list", () => ({ listFolded: false }))
     open.className = "open"
-    const close = button("閉じる", () => ({ list: "none" }))
+    const close = button("字幕の一覧を閉じる", "close", () => ({ list: "none" }))
     header.append(title, open, fold, close)
     frame = document.createElement("iframe")
     frame.title = "字幕の一覧"
@@ -175,7 +173,6 @@ const YtllDock = (() => {
     const folded = settings.listFolded
     box.className = `dock ${place}${folded ? " folded" : ""}`
     const [title, open, fold, close] = box.firstElementChild.children
-    title.hidden = open.hidden === false && folded
     open.hidden = !folded
     title.hidden = folded
     fold.hidden = close.hidden = folded

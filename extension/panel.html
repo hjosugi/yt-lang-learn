@@ -15,14 +15,6 @@
       <button type="button" role="tab" id="tab-lines" aria-controls="lines" aria-selected="true">字幕</button>
       <button type="button" role="tab" id="tab-phrases" aria-controls="phrases" aria-selected="false" tabindex="-1">フレーズ</button>
     </div>
-    <label class="bar note">場所
-      <select class="form-select form-select-sm" id="place">
-        <option value="left">画面の左</option>
-        <option value="inside">動画の中</option>
-        <option value="side">サイドパネル</option>
-        <option value="tab">別のタブ</option>
-      </select>
-    </label>
   </div>
   <p id="status" class="note" role="status"></p>
   <div id="tools" class="stack tight">
@@ -41,6 +33,15 @@
   </div>
 </header>
 <main>
+  <template id="save-phrase">
+    <button type="button" class="save" aria-label="フレーズに保存" title="フレーズに保存。文の一部を選ぶと、その部分だけを保存できます">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path class="bookmark" d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5z"/>
+        <path class="check" d="m4 12 5 5L20 6"/>
+      </svg>
+    </button>
+  </template>
+  <span id="saved" class="visually-hidden" role="status"></span>
   <section id="lines" role="tabpanel" aria-labelledby="tab-lines">
     <ol id="list"></ol>
     <div id="pager" class="bar" hidden><button type="button" class="btn btn-sm btn-outline-secondary" id="prev">前へ</button><span id="matches" class="note"></span><button type="button" class="btn btn-sm btn-outline-secondary" id="next">次へ</button></div>

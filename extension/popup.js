@@ -2,9 +2,9 @@
 const $ = (id) => document.getElementById(id)
 const PAGE = "http://127.0.0.1:4820/#"
 const form = $("form")
-const UNITS = { linger: "秒", size: "%", bottom: "%", x: "%", boxOpacity: "%" }
+const UNITS = { linger: "秒", size: "%", captionWidth: "%", listWidth: "px", bottom: "%", x: "%", boxOpacity: "%" }
 const LOOK = [
-  ...["font", "weight", "size", "sourceColor", "targetColor", "boxColor", "boxOpacity"],
+  ...["font", "weight", "size", "captionWidth", "sourceColor", "targetColor", "boxColor", "boxOpacity"],
   ...["highlight", "highlightColor", "bottom", "x"],
 ]
 // Shown until the video has subtitles of its own.
@@ -70,12 +70,16 @@ function show() {
     if (!(field.name in settings) || "server" in field.dataset) continue
     const value = settings[field.name]
     if (field.type === "checkbox") field.checked = value
-    else if (field.type === "radio") field.checked = field.value === value
+    else if (field.type === "radio") field.checked = field.value === String(value)
     else field.value = value
   }
   // One of the two lines always stays.
   form.elements.source.disabled = settings.source && !settings.target
   form.elements.target.disabled = settings.target && !settings.source
+  $("advance").hidden = settings.count === 1
+  $("advance-note").textContent = settings.advance === "page"
+    ? `${settings.count}つを同じ位置に表示し、今の字幕を枠で示します。`
+    : `今の字幕を下に置き、${settings.count - 1}つ前まで残します。`
   for (const [name, unit] of Object.entries(UNITS)) {
     form.elements[`${name}-value`].value = `${settings[name]}${unit}`
   }
@@ -171,6 +175,7 @@ async function refresh() {
         .catch(() => null)
     : null
   $("controls").hidden = !state?.videoId
+  $("locations").disabled = !state?.hasVideo
   if (!state?.videoId) {
     $("title").textContent = "YouTube の動画を開いてください"
     if (state === null && tab?.url?.startsWith("https://www.youtube.com/")) {
@@ -237,17 +242,19 @@ $("capture").addEventListener("click", async () => {
 for (const button of document.querySelectorAll("[data-list]")) {
   button.addEventListener("click", () => {
     const list = settings.list === button.dataset.list ? "none" : button.dataset.list
+    if (list !== "none") chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
     change({ list, listFolded: false })
   })
 }
 // Must be called directly from the click, or the browser refuses to open the panel.
 $("open-side").addEventListener("click", () => {
-  chrome.sidePanel.open({ windowId: tab.windowId }).then(
+  chrome.sidePanel.open({ tabId: tab.id }).then(
     () => change({ list: "none" }).then(() => window.close()),
     (error) => say(error.message, true),
   )
 })
 $("open-tab").addEventListener("click", async () => {
+  chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
   await change({ list: "none" })
   chrome.tabs.create({ url: `panel.html?tab=${tab.id}` })
 })

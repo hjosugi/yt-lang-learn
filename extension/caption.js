@@ -9,9 +9,10 @@ const YtllCaption = (() => {
   }
 
   const CSS = `
-    .captions { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: .3em; width: max-content; max-width: min(88%, 27em);
+    .captions { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: .3em; width: max-content;
+      max-width: min(var(--caption-width), calc(100% - 16px));
       text-align: center; font-family: var(--font); font-weight: var(--weight); line-height: 1.4; }
-    .cue { pointer-events: auto; padding: .2em .65em .25em; border-inline-start: .16em solid var(--voice, transparent);
+    .cue { pointer-events: auto; box-sizing: border-box; max-width: 100%; padding: .2em .65em .25em; border-inline-start: .16em solid var(--voice, transparent);
       border-radius: .16em; background: var(--box); text-shadow: var(--edge); user-select: text; cursor: text;
       overflow-wrap: anywhere; text-wrap: balance; word-break: auto-phrase; }
     .cue.past { opacity: .82; }
@@ -48,6 +49,7 @@ const YtllCaption = (() => {
     const { boxColor, boxOpacity, highlightColor } = settings
     const edge = `0 0 .12em ${boxColor}, 0 0 .12em ${boxColor}, 0 0 .2em ${boxColor}`
     const values = {
+      "--caption-width": `${settings.captionWidth}%`,
       "--font": FONTS[settings.font] ?? `${JSON.stringify(settings.font)}, ${FONTS.gothic}`,
       "--weight": settings.weight,
       "--source": settings.sourceColor,

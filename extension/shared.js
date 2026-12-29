@@ -10,11 +10,13 @@ const YTLL_DEFAULTS = {
   order: "source", // which language is on top
   length: "sense", // sense | short | standard | long: what makes one subtitle
   count: 1, // how many subtitles are visible at once
+  advance: "page", // page | line: replace the whole group or follow one line at a time
   linger: 1.5, // seconds a subtitle stays after it was spoken
   hideTarget: false, // show the translation only while paused or pointed at
   font: "gothic", // a name from caption.js, or a font installed on this computer
   weight: 500,
   size: 100, // percent
+  captionWidth: 96, // maximum width as a percentage of the player
   x: 50, // percent of the player's width, the middle of the subtitles
   bottom: 9, // percent of the player's height below the subtitles
   sourceColor: "#ffffff",
@@ -26,7 +28,7 @@ const YTLL_DEFAULTS = {
   theme: "auto", // auto | light | dark: the choice kept by the server, for places that cannot ask it
   list: "none", // none | left | inside: where the list of subtitles stays on YouTube's page
   listFolded: false,
-  listWidth: 380, // px
+  listWidth: 460, // px
   listBox: { x: 2, y: 4, w: 32, h: 70 }, // percent of the player
 }
 
@@ -34,6 +36,7 @@ const YTLL_DEFAULTS = {
 function ytllSettings(saved = {}) {
   const { show, ...rest } = saved ?? {}
   const made = { ...YTLL_DEFAULTS, ...rest }
+  made.count = [2, 3].includes(Number(made.count)) ? Number(made.count) : 1
   if (show && !("source" in rest)) {
     made.source = show !== "target"
     made.target = show !== "source"
@@ -145,7 +148,7 @@ function ytllReading(cue) {
 }
 
 /** The subtitles on screen at `ms`. `late` is for sound that becomes text after it was heard. */
-function ytllVisible(groups, ms, { count, linger }, late = false) {
+function ytllVisible(groups, ms, { count, linger, advance }, late = false, pageStart = null) {
   const index = ytllIndexAt(groups, ms)
   if (index < 0) return []
   const last = groups[index]
@@ -154,9 +157,52 @@ function ytllVisible(groups, ms, { count, linger }, late = false) {
   // An answer can be over in half a second. It stays until there was time to read it.
   const until = Math.max(stay, last.start + ytllReading(last))
   if (ms > Math.max(last.end, Math.min(until, next && !late ? next.start : Infinity))) return []
+  if (count > 1 && advance === "page") {
+    // The server returns a moving window. Keep page boundaries tied to a
+    // subtitle, even when older entries disappear from the front of that window.
+    const anchor = pageStart === null ? -1 : ytllIndexAt(groups, pageStart)
+    const offset = groups[anchor]?.start === pageStart ? anchor : 0
+    const first = offset + Math.floor((index - offset) / count) * count
+    let from = index
+    let to = index + 1
+    while (from > Math.max(0, first) && groups[from].start - groups[from - 1].end < 25000) from--
+    while (to < Math.min(groups.length, first + count) && groups[to].start - groups[to - 1].end < 25000) to++
+    return groups.slice(from, to)
+  }
   let from = Math.max(0, index - count + 1)
   while (from > 0 && from > index - 2 && ms < groups[from - 1].start + ytllReading(groups[from - 1])) from--
   return groups.slice(from, index + 1).filter((cue) => ms - cue.end < 25000)
+}
+
+/** Buttons on YouTube live in two shadow roots. Their labels stay available to keyboard and screen reader users. */
+function ytllIconButton(label, icon) {
+  const paths = {
+    list: "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11",
+    close: "M6 6l12 12M6 18 18 6",
+    collapse: "M20 3v18M14 6l-6 6 6 6",
+    fold: "M5 9l7 7 7-7",
+    move: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3",
+    subtitles: "M3 5h18v14H3zM6 12h4m3 0h5M6 15h7m3 0h2",
+  }
+  const button = document.createElement("button")
+  button.type = "button"
+  button.title = label
+  button.setAttribute("aria-label", label)
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  svg.setAttribute("aria-hidden", "true")
+  svg.setAttribute("viewBox", "0 0 24 24")
+  svg.setAttribute("width", "20")
+  svg.setAttribute("height", "20")
+  const path = document.createElementNS(svg.namespaceURI, "path")
+  path.setAttribute("d", paths[icon])
+  path.setAttribute("stroke", "currentColor")
+  path.setAttribute("stroke-width", "2")
+  path.setAttribute("stroke-linecap", "round")
+  path.setAttribute("stroke-linejoin", "round")
+  path.setAttribute("fill", "none")
+  svg.append(path)
+  button.append(svg)
+  return button
 }
 
 /** Index of the last subtitle that has started at `ms`, or -1. */

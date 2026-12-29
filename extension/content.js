@@ -10,6 +10,8 @@
   let total = 0
   let cues = []
   let groups = []
+  let pageStart = null
+  let panelEnabled = null
   let live = false
   let status = {}
   let video = null
@@ -69,10 +71,11 @@
     ${YtllCaption.CSS}
     .stack { position: absolute; left: 0; visibility: hidden; }
     .stack.placed { visibility: visible; }
+    .cue[aria-current] { outline: .08em solid var(--source); outline-offset: -.08em; }
     .tools { display: flex; gap: 4px; margin-bottom: -.3em; padding-bottom: .3em; pointer-events: auto; opacity: 0; }
     .stack:hover .tools, .tools:focus-within, .stack.moving .tools { opacity: 1; }
-    .tool { padding: 2px 10px; border: 1px solid #8c8c8c; border-radius: 6px; background: #0f0f0f; color: #f1f1f1;
-      font: 14px/1.6 Roboto, "Noto Sans CJK JP", sans-serif; cursor: pointer; }
+    .tool { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid #8c8c8c;
+      border-radius: 6px; background: #0f0f0f; color: #f1f1f1; cursor: pointer; }
     .tool:hover { background: #3d3d3d; }
     .tool:focus-visible { outline: 2px solid #ff8a80; outline-offset: 2px; }
     .move { cursor: move; touch-action: none; }
@@ -81,15 +84,6 @@
     .notice { position: absolute; top: 12px; left: 12px; max-width: 70%; padding: 6px 12px; border-radius: 4px;
       background: rgb(8 8 8 / .9); color: #fff; }
     [hidden] { display: none !important; }`
-
-  function tool(label, hint, name) {
-    const node = document.createElement("button")
-    node.type = "button"
-    node.className = `tool ${name}`
-    node.textContent = label
-    node.title = hint
-    return node
-  }
 
   /** Subtitles are moved by their middle and their lower edge, in percent of the player. */
   function movable(handle) {
@@ -151,10 +145,13 @@
     stack.className = "captions stack"
     const tools = document.createElement("div")
     tools.className = "tools"
-    const move = tool("動かす", "ドラッグか矢印キーで字幕を動かす", "move")
-    const fold = tool("たたむ", "字幕をたたむ", "fold")
+    const move = ytllIconButton("ドラッグか矢印キーで字幕を動かす", "move")
+    move.className = "tool move"
+    const fold = ytllIconButton("字幕をたたむ", "fold")
+    fold.className = "tool fold"
     tools.append(move, fold)
-    const unfold = tool("字幕を開く", "たたんだ字幕を開く", "unfold")
+    const unfold = ytllIconButton("字幕を開く", "subtitles")
+    unfold.className = "tool unfold"
     movable(move)
     fold.addEventListener("click", () => ytllSave({ folded: true }))
     unfold.addEventListener("click", () => ytllSave({ folded: false }))
@@ -196,7 +193,9 @@
     const host = ui.root.parentElement
     const late = live || recording
     const able = settings.on && video && !inAd() && !replay
-    const found = able ? ytllVisible(groups, video.currentTime * 1000, settings, late) : []
+    const paged = settings.count > 1 && settings.advance === "page"
+    const found = able ? ytllVisible(groups, video.currentTime * 1000, settings, late, pageStart) : []
+    if (paged && found.length) pageStart = found[0].start
     const active = settings.folded ? [] : found
     // Comments that other extensions send across the video stay under the subtitles. YouTube's own
     // menu stays above them.
@@ -233,15 +232,34 @@
     ui.stack.style.overflowY = ""
     ui.stack.style.fontSize = `${Math.max(13, (height * 0.042 * settings.size) / 100).toFixed(1)}px`
     const look = { lang: status.lang, target: status.target, names: status.speakers }
+    const clocks = []
     const boxes = active.map((cue, index) => {
-      const past = index < active.length - 1
+      const past = !paged && index < active.length - 1
       const { node, clock } = YtllCaption.build(cue, settings, { ...look, past })
-      if (clock) {
-        wordClock = clock
-        clock(video.currentTime * 1000)
-      }
+      if (clock) clocks.push(clock)
       return node
     })
+    // Only the outline and the timed words change within a page. Keep the same
+    // nodes so text selection, line breaks and the position of each cue stay put.
+    let marked = -1
+    wordClock = (ms) => {
+      for (const update of clocks) update(ms)
+      if (!paged) return
+      const index = ytllIndexAt(active, ms)
+      if (marked === index) return
+      boxes[marked]?.removeAttribute("aria-current")
+      marked = index
+      const current = boxes[index]
+      if (!current) return
+      current.setAttribute("aria-current", "true")
+      if (ui.stack.style.overflowY === "auto") {
+        const top = current.offsetTop
+        const bottom = top + current.offsetHeight
+        if (top < ui.stack.scrollTop || bottom > ui.stack.scrollTop + ui.stack.clientHeight) {
+          ui.stack.scrollTop = Math.min(top, Math.max(0, bottom - ui.stack.clientHeight))
+        }
+      }
+    }
     // The buttons stay in place: replacing them would end a drag and lose the keyboard focus.
     while (ui.tools.nextSibling) ui.tools.nextSibling.remove()
     if (!ui.tools.isConnected) ui.stack.append(ui.tools)
@@ -250,7 +268,7 @@
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
     const room = height * 0.95
-    while (boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
+    while (!paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
     if (ui.stack.offsetHeight - extra > room) {
       ui.stack.style.maxHeight = room + "px"
       ui.stack.style.overflowY = "auto"
@@ -261,6 +279,7 @@
     const half = ui.stack.offsetWidth / 2
     const middle = Math.min(width - half - 8, Math.max(half + 8, (width * settings.x) / 100))
     ui.stack.style.left = `${Math.max(0, middle - half)}px`
+    wordClock(video.currentTime * 1000)
   }
 
   function say(text, seconds = 4) {
@@ -574,6 +593,7 @@
     total = 0
     cues = []
     groups = []
+    pageStart = null
     status = {}
     live = false
     watched = 0
@@ -594,18 +614,22 @@
       flush()
       reset(id)
     }
-    if (ready) YtllDock.show(settings, id ? player() : null)
-    if (!id) {
-      ui?.root.remove()
-      ui = null
-      return
+    const host = id ? player() : null
+    video = host?.querySelector("video") ?? null
+    if (Boolean(video) !== panelEnabled) {
+      panelEnabled = Boolean(video)
+      chrome.runtime.sendMessage({ to: "worker", type: "video-panel", enabled: panelEnabled }).catch(() => {})
     }
-    video = player()?.querySelector("video") ?? null
-    if (!mount() || !video) {
+    if (ready) YtllDock.show(settings, video ? host : null)
+    if (!video) {
       endReplay(false)
       nativeCaptions.remove()
+      ui?.root.remove()
+      ui = null
+      wordClock = null
       return
     }
+    if (!mount()) return
     const now = performance.now()
     if (lastClip && now >= lastClip.until) lastClip = null
     const moving = playing()
@@ -668,6 +692,7 @@
       const sendCues = message.panel && captionKey && message.known !== captionKey
       reply({
         videoId,
+        hasVideo: Boolean(video),
         status,
         live,
         recording,
@@ -698,7 +723,11 @@
 
   function onStorage(changes, area) {
     if (area === "local" && changes.settings) {
-      settings = ytllSettings(changes.settings.newValue)
+      const next = ytllSettings(changes.settings.newValue)
+      if (settings.advance !== next.advance || settings.length !== next.length || settings.count !== next.count) {
+        pageStart = null
+      }
+      settings = next
       regroup()
       draw()
     }

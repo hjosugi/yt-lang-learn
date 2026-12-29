@@ -140,6 +140,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.to !== "worker") return false
   const work = {
     api: () => api(message.path, message.body),
+    // Register a panel for this video tab only. A window-wide default would
+    // leave an empty transcript beside every other website.
+    "video-panel": () => chrome.sidePanel.setOptions({
+      tabId: sender.tab.id,
+      path: "panel.html",
+      enabled: message.enabled,
+    }),
     sync: async () => {
       retryAfter = 0
       await flushLibrary()
@@ -164,8 +171,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 })
 
 chrome.runtime.onStartup.addListener(() => flushLibrary().catch(() => {}))
-chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
   if (!change.url && change.status !== "loading") return
+  // Outside the permitted YouTube origin tab.url may be absent, and the
+  // previous page's content script can no longer turn off its panel.
+  if (!tab.url?.startsWith("https://www.youtube.com/")) {
+    chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {})
+  }
   const { capture } = await chrome.storage.session.get("capture")
   if (capture?.tabId !== tabId) return
   // Stop before placing any subsequent tab's audio into this video's timeline.

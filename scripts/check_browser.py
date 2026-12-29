@@ -63,7 +63,13 @@ def talk(store, vid):
         (1800, 2400, "No.", "いや。", 2),
         (2400, 3000, "Oh, he lagged.", "あ、ラグったな。", 3),
         (3000, 6500, "I would like to know", "私が知りたいのは、", 1),
-        (6500, 9000, "what is behind that door.", "あのドアの向こうに何があるかだ。", 1),
+        (
+            6500,
+            9000,
+            "what is behind that door or how we can get it open again.",
+            "あのドアの向こうに何があるのか、どうすればまた開くのか。",
+            1,
+        ),
         (9000, 12000, "Then open it, I will be right behind you.", "じゃあ開けて。すぐ後ろにいるから。", 2),
     ]
     units = [Unit(a, b, text) for a, b, text, _, _ in lines]
@@ -162,6 +168,8 @@ def flow(work):
         return json.dumps({"hints": [[0, "見本の訳", "見本の解説", "見本の聞き取りポイント"]]})
 
     engine.ai = AI(mock_agent)
+    # The explanation is a fixture even on machines without the optional CLI.
+    engine.ai.candidates = lambda choice: ["muse"] if choice == "muse" else []
     allowance.check = lambda: {"busy": True, "message": "見本　再開予定 10:00"}
     with serving(store, engine, work) as port:
         node("browser.cjs", port, work)

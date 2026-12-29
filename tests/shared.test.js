@@ -112,6 +112,30 @@ test("settings of an older version keep their meaning", () => {
   assert.equal(ytllSettings({ highlight: false }).highlight, "none")
   assert.equal("show" in old, false)
   assert.equal(ytllSettings(undefined).length, "sense")
+  assert.equal(old.captionWidth, 96)
+  assert.equal(ytllSettings({ captionWidth: 72, listWidth: 412 }).captionWidth, 72)
+  assert.equal(ytllSettings({ listWidth: 412 }).listWidth, 412)
+})
+
+test("pages stay put until the next group, including seeks and a partial last page", () => {
+  const { ytllVisible, ytllSettings } = require("../extension/shared.js")
+  const cues = Array.from({ length: 8 }, (_, i) => cue(2000 * i, 2000 * i + 1800, String(i)))
+  const options = ytllSettings({ count: 3 })
+  const at = (ms, start = null, window = cues) =>
+    ytllVisible(window, ms, options, false, start).map((c) => c.text).join("")
+  assert.equal(at(-1), "")
+  for (const ms of [0, 2200, 5999]) assert.equal(at(ms), "012")
+  assert.equal(at(6000), "345")
+  assert.equal(at(12500), "67")
+  assert.equal(at(2500, 12000), "012")
+  assert.equal(at(9000, 6000, cues.slice(2)), "345")
+  assert.equal(at(18000), "")
+  options.count = 2
+  assert.equal(at(4000), "23")
+  options.advance = "line"
+  assert.equal(at(4000), "12")
+  options.advance = "page"
+  assert.equal(at(100, null, [cues[0], cue(60000, 63000, "later")]), "0")
 })
 
 test("every voice can be read on both grounds", () => {

@@ -6,7 +6,6 @@ const place = params.get("place") ?? (params.has("tab") ? "tab" : "side")
 document.documentElement.dataset.place = place
 let settings = ytllSettings()
 let names = {}
-let windowId = null
 let tabId = null
 let videoId = null
 let captionKey = null
@@ -104,17 +103,23 @@ function buildRow(group) {
   tr.dir = "auto"
   YtllTime.paint(tr, group.tr, [], query())
   words.append(text, tr)
-  const save = make("button", "btn btn-sm btn-outline-secondary save", "保存")
-  save.title = "フレーズに保存。文の一部を選んでから押すと、その部分だけを保存"
+  const save = $("save-phrase").content.firstElementChild.cloneNode(true)
+  const hint = save.title
+  let reset
   save.addEventListener("mousedown", (event) => event.preventDefault()) // keep the selection
   save.addEventListener("click", async () => {
     const phrase = ytllPhrase(videoId, group, text, getSelection())
     try {
       await ytllApi("/api/phrases", phrase)
-      save.textContent = "保存済み"
+      clearTimeout(reset)
+      save.classList.add("saved")
+      save.title = "保存済み"
+      $("saved").textContent = "フレーズを保存しました"
       // Allow a second selection from the same sentence.
-      setTimeout(() => {
-        save.textContent = "保存"
+      reset = setTimeout(() => {
+        save.classList.remove("saved")
+        save.title = hint
+        $("saved").textContent = ""
       }, 1500)
     } catch (error) {
       say(error.message, true)
@@ -218,7 +223,6 @@ function reset(id) {
 
 async function refresh() {
   const tab = await videoTab()
-  if (tab) windowId = tab.windowId
   const request = { to: "content", type: "state", panel: !query() && !$("lines").hidden, known: captionKey }
   const state = tab && (await chrome.tabs.sendMessage(tab.id, request).catch(() => null))
   if (!state?.videoId) {
@@ -286,8 +290,8 @@ async function showPhrases() {
     $("phrase-note").textContent = found.length
       ? ""
       : all
-        ? "フレーズはまだありません。字幕の「保存」を押すと、ここに入ります。"
-        : "この動画のフレーズはまだありません。字幕の「保存」を押すと、ここに入ります。"
+        ? "フレーズはまだありません。字幕の横のしおりを押すと保存できます。"
+        : "この動画のフレーズはまだありません。字幕の横のしおりを押すと保存できます。"
   } catch (error) {
     if (request === phraseRequest) say(error.message, true)
   }
@@ -315,24 +319,6 @@ function phraseRow(phrase) {
 }
 
 for (const radio of document.querySelectorAll("[name=range]")) radio.addEventListener("change", showPhrases)
-
-// ---- where the list is ------------------------------------------------------------------------
-
-$("place").value = place
-$("place").addEventListener("change", async () => {
-  const next = $("place").value
-  try {
-    // The side panel opens only straight from the viewer's own action, so it comes first.
-    if (next === "side") await chrome.sidePanel.open({ windowId })
-    if (next === "tab") await chrome.tabs.create({ url: `panel.html?tab=${tabId}` })
-    await ytllSave({ list: next === "left" || next === "inside" ? next : "none", listFolded: false })
-    if (place === "tab" && tabId) await chrome.tabs.update(tabId, { active: true })
-    if (place === "side" || place === "tab") window.close()
-  } catch (error) {
-    $("place").value = place
-    say(error.message, true)
-  }
-})
 
 // ---- settings -------------------------------------------------------------------------------
 
