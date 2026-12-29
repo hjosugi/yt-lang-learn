@@ -326,6 +326,36 @@ def test_only_the_format_that_is_read_is_listed(monkeypatch):
     assert len(yt_dlp.YoutubeDL({"quiet": True}).get_info_extractor("Youtube")._SUBTITLE_FORMATS) > 1
 
 
+def test_the_original_voice_is_heard_not_a_dubbed_one(tmp_path, monkeypatch):
+    import yt_dlp
+
+    from ytll import youtube
+
+    def sound(name, lang, preference, abr):
+        codec = {"ext": "m4a", "acodec": "mp4a.40.5", "vcodec": "none", "abr": abr}
+        return codec | {
+            "format_id": name,
+            "url": f"https://example.com/{name}",
+            "language": lang,
+            "language_preference": preference,
+        }
+
+    formats = [
+        sound("tiny", "ja", 10, 30),
+        sound("dub", "en-US", -1, 49),
+        sound("real", "ja", 10, 49),
+        sound("large", "ja", 10, 130),
+    ]
+
+    def download(ydl, _urls):
+        page = {"id": VIDEO, "title": "T", "extractor": "youtube", "webpage_url": "https://example.com"}
+        chosen = ydl.process_video_result(page | {"formats": formats}, download=False)
+        (tmp_path / f"{VIDEO}.m4a").write_text(chosen["format_id"])
+
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "download", download)
+    assert youtube.download_audio(VIDEO, tmp_path).read_text() == "real"
+
+
 def test_delayed_slow_lookup_cannot_recreate_a_deleted_video(store, engine):
     store.touch_video(VIDEO)
 

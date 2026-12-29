@@ -160,7 +160,9 @@ def download_audio(video_id: str, folder: Path, progress=None) -> Path:
             progress(event["downloaded_bytes"] / total)
 
     options = base_options(_quiet) | {
-        "format": "worstaudio[abr>=40]/worstaudio/worst",
+        # "worstaudio" would turn every preference around, and pick a dubbed voice over the real one.
+        "format": "bestaudio[abr>=40]/bestaudio/best",
+        "format_sort": ["lang", "+abr"],
         "outtmpl": str(folder / "%(id)s.%(ext)s"),
         "progress_hooks": [hook],
         "retries": 3,
