@@ -19,6 +19,7 @@ class Archive:
         self.engine = engine
         self.store = engine.store
         self.wake = threading.Event()
+        self._commands = threading.Lock()
         self.next_import = 0.0
         self.thread = threading.Thread(target=self._loop, daemon=True, name="ytll-captions")
 
@@ -61,12 +62,37 @@ class Archive:
         self.wake.set()
 
     def retry(self, video_id):
-        self.store.run(
-            "UPDATE archive_jobs SET state='waiting',attempts=0,next_try=0 WHERE video_id=? AND state='failed'",
-            video_id,
-        )
+        with self.store.transaction():
+            self.store.queue_captions(video_id, now())
+            self.store.run(
+                "UPDATE archive_jobs SET state='waiting',message='',attempts=0,next_try=0 WHERE video_id=? "
+                "AND state IN ('failed','cancelled','dismissed','queued','done')",
+                video_id,
+            )
         self.engine.retry(video_id)
         self.wake.set()
+
+    def cancel(self, video_id, *, dismiss=False):
+        # Keep a row so another playback report or recover() cannot requeue it.
+        with self._commands:
+            with self.store.transaction():
+                job = self.store.row("SELECT state FROM archive_jobs WHERE video_id=?", video_id)
+                allowed = ("failed", "cancelled") if dismiss else ("waiting", "running")
+                if not job or job["state"] not in allowed:
+                    raise ValueError("作成状況が変わりました。一覧を更新してください。")
+                self.store.run(
+                    "UPDATE archive_jobs SET state=?,message='' WHERE video_id=?",
+                    "dismissed" if dismiss else "cancelled",
+                    video_id,
+                )
+            if not dismiss:
+                self.engine.cancel_backfill(video_id)
+        self.wake.set()
+
+    def _finish(self, vid, *, audio=False):
+        with self._commands:
+            if self.store.row("SELECT 1 FROM archive_jobs WHERE video_id=? AND state='running'", vid):
+                self.engine.finish_text(vid, audio=audio)
 
     def active(self):
         waiting = self.store.row("SELECT COUNT(*) AS n FROM archive_jobs WHERE state='queued'")["n"]
@@ -83,7 +109,8 @@ class Archive:
             )
         return pending + self.store.rows(
             "SELECT a.video_id, 'captions' AS mode,a.state,a.message,a.created AS at,v.title FROM archive_jobs a "
-            "JOIN videos v ON a.video_id=v.id WHERE a.state NOT IN ('queued','done') ORDER BY a.state='running' DESC, a.created DESC LIMIT 100"
+            "JOIN videos v ON a.video_id=v.id WHERE a.state NOT IN ('queued','done','dismissed') "
+            "ORDER BY a.state='cancelled', a.state='running' DESC, a.created DESC LIMIT 100"
         )
 
     def _loop(self):
@@ -98,7 +125,8 @@ class Archive:
 
     def _state(self, job, state, message="", delay=0, failed=False):
         self.store.run(
-            "UPDATE archive_jobs SET state=?,message=?,next_try=?,attempts=attempts+? WHERE video_id=?",
+            "UPDATE archive_jobs SET state=?,message=?,next_try=?,attempts=attempts+? WHERE video_id=? "
+            "AND state IN ('waiting','running','queued')",
             state,
             message,
             now() + delay,
@@ -137,6 +165,8 @@ class Archive:
             return True
         try:
             self._state(job, "running", "字幕を確認中")
+            if not self.store.row("SELECT 1 FROM archive_jobs WHERE video_id=? AND state='running'", vid):
+                return True
             if self.engine.needs_fetch(video) and not self.engine.fetching(vid):
                 self.engine.fetch(vid, wait=True)
             if self.engine.fetching(vid):
@@ -163,14 +193,14 @@ class Archive:
                             job, "failed", "音声認識を完了できませんでした。字幕の取得を再試行できます。"
                         )
                         return True
-                    self.engine.finish_text(vid, audio=True)
+                    self._finish(vid, audio=True)
                     self._state(
                         job, "waiting", self.engine.status.get(vid, {}).get("asr", "音声認識を準備中"), 10
                     )
                     return True
             if settings["ai"] == "local" and localmt.supports(video["lang"], target):
                 if self.store.pending_units(vid, target, 0, 1 << 60):
-                    self.engine.finish_text(vid)
+                    self._finish(vid)
                     self._state(
                         job,
                         "waiting",

@@ -142,3 +142,95 @@ def test_changes_waiting_in_a_shared_repository_are_left_alone(pair):
     with pytest.raises(ValueError, match="未コミット"):
         sync_a()
     assert (folder / "diary.md").read_text() == "one\n"
+
+
+def test_local_record_then_link_in_place(tmp_path, pair, monkeypatch):
+    store, _, _ = pair[0]
+    folder = tmp_path / "保存"
+    add(store, "have a nice day")
+    options = dict(git_dir=str(folder), git_auto="off", git_history="off", git_mode="local")
+    plan = notes.inspect_folder(options)
+    assert not folder.exists()
+    first = notes.sync(store, options | {"target": plan["target"]})
+    assert first["changed"] and not first["remote"] and not (folder / ".git").exists()
+    assert first["snapshot"]["through"] <= first["snapshot"]["synced"]
+    assert not notes.sync(store)["changed"]
+    assert len(notes.state(store)["recent"]) == 1
+    options.update(git_mode="git", url="git@example.invalid:example/test.git")
+    plan = notes.inspect_folder(options)
+    assert plan["url"] == "https://example.invalid/example/test"
+    assert not (folder / ".git").exists()
+    with pytest.raises(ValueError, match="保存先が変わり"):
+        notes.sync(store, options | {"target": "stale"})
+    assert store.settings()["git_mode"] == "local"
+    # Replace the transport only. The test operates on a local temporary bare repo.
+    git = notes.git
+
+    def offline_git(path, *args, **kw):
+        if args[0] in ("fetch", "push"):
+            args = ("-c", f"url.{tmp_path / 'remote.git'}.insteadOf={options['url']}", *args)
+        return git(path, *args, **kw)
+
+    monkeypatch.setattr(notes, "git", offline_git)
+    done = notes.sync(store, options | {"target": plan["target"]})
+    assert done["url"] == plan["url"] and done["branch"] == "main" and done["snapshot"]["through"]
+    assert done["recent"][0]["commit"] == done["commit"]
+    assert "have a nice day" in git(tmp_path / "remote.git", "show", "HEAD:phrases.tsv")
+    git(folder, "remote", "set-url", "origin", str(tmp_path / "other"))
+    assert not notes.state(store)["snapshot"]
+    with pytest.raises(ValueError, match="送信先が変わり"):
+        notes.sync(store)
+
+
+def test_git_links_do_not_include_login_or_tokens(tmp_path):
+    assert (
+        notes.web_url("https://someone:secret@example.org/team/notes.git?signature=x")
+        == "https://example.org/team/notes"
+    )
+    for url in [
+        "https://example.org/u/r?x=token",
+        "https://name:secret@example.org/user/dir",
+        "file:///tmp/local",
+        "-x",
+    ]:
+        with pytest.raises(ValueError, match="URL"):
+            notes.inspect_folder(dict(git_dir=str(tmp_path / "empty"), git_mode="git", url=url))
+    (tmp_path / "phrases.tsv").write_text("other app")
+    with pytest.raises(ValueError, match="別の"):
+        notes.inspect_folder(dict(git_dir=str(tmp_path), git_mode="local"))
+    assert (tmp_path / "phrases.tsv").read_text() == "other app"
+
+
+def test_failed_connection_keeps_previous_local_settings(pair, tmp_path, monkeypatch):
+    store = pair[0][0]
+    folder = tmp_path / "notes"
+    local = dict(git_mode="local", git_dir=str(folder), git_history="off", git_auto="on")
+    notes.sync(store, local | {"target": notes.inspect_folder(local)["target"]})
+    git = notes.git
+
+    def fail(path, *args, **kw):
+        if args[0] == "fetch":
+            raise notes.NotesError("offline")
+        return git(path, *args, **kw)
+
+    monkeypatch.setattr(notes, "git", fail)
+    options = local | dict(git_mode="git", url="https://example.invalid/test/notes.git")
+    with pytest.raises(notes.NotesError, match="offline"):
+        notes.sync(store, options | {"target": notes.inspect_folder(options)["target"]})
+    assert git(folder, "remote") == ""
+    assert store.settings()["git_mode"] == "local"
+    assert notes.sync(store, automatic=True)["mode"] == "local"
+
+
+def test_auto_sync_never_publishes_unrelated_unpushed_commits(pair):
+    store, folder, sync = pair[0]
+    add(store, "initial")
+    sync()
+    store.update_settings({"git_auto": "on"})
+    (folder / "diary.md").write_text("personal note")
+    notes.git(folder, "add", "diary.md")
+    notes.git(folder, "commit", "-m", "Private note")
+    before = notes.git(folder, "rev-parse", "origin/main")
+    with pytest.raises(ValueError, match="未送信の別の変更"):
+        notes.sync(store, automatic=True)
+    assert notes.git(folder, "rev-parse", "origin/main") == before

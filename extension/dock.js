@@ -108,11 +108,6 @@ const YtllDock = (() => {
     })
   }
 
-  /** What surrounds the list: the video is dark, the page is as YouTube was set. */
-  function around(where) {
-    return where === "inside" || document.documentElement.hasAttribute("dark") ? "dark" : "light"
-  }
-
   function make() {
     root = document.createElement("div")
     root.id = "ytll-dock"
@@ -131,7 +126,7 @@ const YtllDock = (() => {
     header.append(title, open, fold, close)
     frame = document.createElement("iframe")
     frame.title = "字幕の一覧"
-    frame.src = chrome.runtime.getURL(`panel.html?place=${place}&around=${around(place)}`)
+    frame.src = chrome.runtime.getURL(`panel.html?place=${place}`)
     const edge = document.createElement("div")
     edge.className = "edge"
     edge.tabIndex = 0
@@ -178,7 +173,7 @@ const YtllDock = (() => {
     fold.hidden = close.hidden = folded
     frame.hidden = folded
     box.lastElementChild.hidden = folded
-    root.style.colorScheme = settings.theme === "auto" ? around(place) : settings.theme
+    root.style.colorScheme = settings.theme === "auto" ? "light dark" : settings.theme
     if (place === "left") {
       const width = folded ? STRIP : Math.min(settings.listWidth, innerWidth * 0.5)
       box.style.width = `${width}px`
@@ -218,5 +213,5 @@ const YtllDock = (() => {
     fit()
   }
 
-  return { around: () => around(place), show, remove }
+  return { show, remove }
 })()

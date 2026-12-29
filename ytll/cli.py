@@ -360,6 +360,9 @@ def cmd_git(_args) -> None:
 
     with closing(Store()) as store:
         done = notes.sync(store)
+        if done.get("mode") == "local":
+            print(f"{done['folder']} に保存しました")
+            return
         taken = done["taken"]
         print(
             f"{done['folder']}　" + (f"{done['commit']} に記録しました" if done["committed"] else "変更なし")

@@ -71,7 +71,7 @@ def test_every_cli_is_started_without_tools():
     codex, _ = ai.command("codex", "p", "/tmp/x")
     assert codex[codex.index("--sandbox") + 1] == "read-only" and "--ignore-user-config" in codex
     hermes, _ = ai.command("hermes", "p", "/tmp/x")
-    assert hermes[hermes.index("-t") + 1] == "none"
+    assert hermes[hermes.index("-t") + 1] == ""
 
 
 def test_partial_word_and_bad_value_are_ignored():
@@ -97,3 +97,31 @@ def test_explicit_agent_does_not_inherit_api_key_environment(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-value")
     monkeypatch.setattr(ai.subprocess, "run", fake)
     assert ai.run_cli("claude", "sample") == "test"
+
+
+def test_direct_model_and_effort_are_used_by_cli():
+    settings = {
+        "codex_model": "gpt-6.3-astra",
+        "codex_effort": "low",
+        "claude_model": "opus",
+        "claude_effort": "high",
+    }
+    args, _ = ai.command("codex", "sample", "/tmp", "best", settings=settings)
+    assert args[args.index("--model") + 1] == settings["codex_model"]
+    assert "model_reasoning_effort=low" in args
+    args, _ = ai.command("claude", "sample", "/tmp", "fast", settings=settings)
+    assert args[args.index("--model") + 1] == "opus" and args[args.index("--effort") + 1] == "high"
+
+
+def test_hermes_unauthorized_does_not_show_raw_cli_output(monkeypatch):
+    cli = ai.subprocess.CompletedProcess(["hermes"], 1, "401 Invalid credentials", "private text")
+    monkeypatch.setattr(ai.subprocess, "run", lambda *a, **kw: cli)
+    monkeypatch.setattr(ai.shutil, "which", lambda name: name)
+    service = AI()
+    with pytest.raises(AIError, match="hermes model") as error:
+        service.ask("hermes", lambda provider: "test", lambda value: value)
+    assert "private text" not in str(error.value)
+    assert "認証" in service.issue("hermes")
+    assert not service.candidates("hermes")
+    service.available_again("hermes")
+    assert not service.issue("hermes") and service.candidates("hermes") == ["hermes"]

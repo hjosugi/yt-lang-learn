@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>字幕メニュー</title>
+<link rel="stylesheet" href="bootstrap.min.css">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="menu.css">
+<script src="theme.js"></script>
+<main class="stack">
+  <header class="bar apart">
+    <label class="form-check form-switch bar"><input class="form-check-input" type="checkbox" id="on" role="switch">動画の字幕を表示</label>
+    <button type="button" class="btn btn-outline-secondary" data-page="look">字幕の設定を開く</button>
+  </header>
+  <div class="bar apart" id="translation">
+    <span id="method" role="status">翻訳方法を確認中…</span>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect" hidden>再接続</button>
+    <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
+  </div>
+  <div class="bar apart" id="audio" hidden>
+    <span id="recording" role="status"></span>
+    <button type="button" class="btn btn-outline-secondary" id="capture"></button>
+  </div>
+  <p id="result" role="status" hidden></p>
+  <fieldset class="stack tight" id="quick">
+    <div class="bar apart">
+      <label for="placement">字幕の位置</label>
+      <select id="placement" class="form-select">
+        <option value="over">動画に重ねる</option>
+        <option value="below">動画の下に固定</option>
+      </select>
+    </div>
+    <div class="bar apart">
+      <label for="font-size">文字サイズ</label>
+      <div class="bar">
+        <label class="form-check"><input class="form-check-input" id="auto-size" type="checkbox">自動</label>
+        <div class="bar pixels"><input type="number" id="font-size" min="12" max="96" title="12〜96px。入力すると自動を解除します" class="form-control" required>px</div>
+      </div>
+    </div>
+    <div class="bar apart">
+      <label for="count">同時に表示</label>
+      <select id="count" class="form-select">
+        <option value="1">1つ</option>
+        <option value="2-page">2つずつ固定</option>
+        <option value="3-page">3つずつ固定</option>
+        <option value="2-line">直前の1つも表示</option>
+        <option value="3-line">直前の2つも表示</option>
+      </select>
+    </div>
+  </fieldset>
+  <fieldset id="locations" hidden>
+    <legend>字幕の一覧を開く</legend>
+    <div class="places">
+      <button type="button" class="btn btn-outline-secondary" data-list="left">左側</button>
+      <button type="button" class="btn btn-outline-secondary" data-list="inside">動画内</button>
+      <button type="button" class="btn btn-outline-secondary" id="open-side">サイドパネル</button>
+      <button type="button" class="btn btn-outline-secondary" id="open-tab">別タブ</button>
+    </div>
+  </fieldset>
+  <details id="progress" hidden><summary>字幕の処理状況</summary><p class="note" id="status"></p></details>
+  <nav class="bar" aria-label="設定と学習">
+    <button data-page="lines">表示する行と区切り</button>
+    <button data-page="video" id="video-actions">この動画</button>
+    <a href="http://127.0.0.1:4820/#review" target="_blank">今日の聞き取り</a>
+    <a href="http://127.0.0.1:4820/#phrases" target="_blank">フレーズ</a>
+    <a href="http://127.0.0.1:4820/#settings" target="_blank">学習の設定</a>
+    <a href="http://127.0.0.1:4820/#exports" target="_blank">作成状況</a>
+  </nav>
+</main>
+<script src="shared.js"></script>
+<script src="menu.js"></script>
+</html>

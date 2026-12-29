@@ -178,18 +178,18 @@ def test_live_silence_language_consensus_and_partial_replay(engine, store, monke
     monkeypatch.setattr(engine.listener, "words", lambda *args: next(samples))
     engine.listen_live(VIDEO, 0, 1, pcm)
     assert not store.video(VIDEO)["source"] and not store.video(VIDEO)["lang"]
-    assert "話し声" in engine.status[VIDEO]["asr"]
+    assert "話し声" in engine.status[VIDEO]["capture"]
     store.add_units(VIDEO, [Unit(3000, 4500, "keep")])
     engine.listen_live(VIDEO, 3400, 1, pcm)
     assert store.units(VIDEO)[0].text == "keep"
     assert store.units(VIDEO)[-1].text.strip() == "up?"
-    assert "判定" in engine.status[VIDEO]["asr"]
+    assert "判定" in engine.status[VIDEO]["capture"]
     for start in (8000, 12000):
         engine.listen_live(VIDEO, start, 1, pcm)
         assert not store.video(VIDEO)["lang"]
     engine.listen_live(VIDEO, 16000, 1, pcm)
     assert store.video(VIDEO)["lang"] == "en"
-    assert "判定" not in engine.status[VIDEO]["asr"]
+    assert "判定" not in engine.status[VIDEO]["capture"]
 
 
 def test_archive_download_does_not_block_the_live_tab(engine, store, monkeypatch):

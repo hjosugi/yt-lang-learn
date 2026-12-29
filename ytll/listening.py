@@ -55,22 +55,33 @@ def day_start(at: int) -> int:
     return int(local.replace(hour=4, minute=0, second=0, microsecond=0).timestamp())
 
 
-def mark(store: Store, video_id: str, pos: int) -> int:
-    """Save the time even before delayed live speech recognition provides text."""
+def mark(store: Store, video_id: str, pos: int, end: int | None = None) -> int:
+    """With visible captions, remember the exact group. Otherwise store a raw keypress time."""
+    if end is not None and not pos < end < 1 << 48:
+        raise ValueError("字幕の終了位置が正しくありません")
     with store.transaction():
         if not store.video(video_id):
             store.touch_video(video_id)
         store.save_video(video_id)
+        radius = 1500 if end is None else 0
         existing = store.row(
-            "SELECT id FROM misses WHERE video_id=? AND pos BETWEEN ? AND ?", video_id, pos - 1500, pos + 1500
+            "SELECT id FROM misses WHERE video_id=? AND pos BETWEEN ? AND ? ORDER BY abs(pos-?) LIMIT 1",
+            video_id,
+            pos - radius,
+            pos + radius,
+            pos,
         )
         if existing:
             # Keep bookmarks after grading. A later repeat can put one back into practice.
             if store.row("SELECT 1 FROM resolved_misses WHERE miss_id=?", existing["id"]):
                 store.run("DELETE FROM resolved_misses WHERE miss_id=?", existing["id"])
                 store.run("UPDATE misses SET at=? WHERE id=?", now(), existing["id"])
-            return existing["id"]
-        return store.run("INSERT INTO misses(video_id,pos,at) VALUES(?,?,?)", video_id, pos, now())
+            mark_id = existing["id"]
+        else:
+            mark_id = store.run("INSERT INTO misses(video_id,pos,at) VALUES(?,?,?)", video_id, pos, now())
+        if end is not None:
+            store.run("INSERT OR REPLACE INTO miss_ranges(miss_id,end) VALUES(?,?)", mark_id, end)
+        return mark_id
 
 
 def _identity(text: str, lang: str, found: list | None = None) -> str:
@@ -252,14 +263,28 @@ def suggestions(
     return output
 
 
-def _miss(video: dict, lines: list[dict], row: dict) -> dict:
-    # Leave time for the viewer to react before hitting the key.
-    point = max(0, row["pos"] - REACTION_MS)
+def _marked_line(video: dict, lines: list[dict], row: dict) -> dict:
+    if row.get("end"):
+        # The player may have joined several adjacent subtitle lines.
+        selected = [c for c in lines if row["pos"] <= c["start"] < row["end"]]
+        if selected:
+            return selected[0] | {
+                "end": row["end"],
+                "text": join_text([c["text"] for c in selected], video["lang"]),
+                "tr": " ".join(c["tr"] for c in selected if c.get("tr")),
+            }
+    # Only a raw keypress needs an allowance for reaction time.
+    point = max(0, row["pos"] - (0 if row.get("end") else REACTION_MS))
     line = next((c for c in reversed(lines) if c["start"] <= point < c["end"] + GRACE_MS), None)
     if line is None:
         line = next((c for c in lines if point < c["start"] <= row["pos"]), None)
     if not line:
         line = {"start": max(0, row["pos"] - 6000), "end": row["pos"] + 600, "text": "", "tr": ""}
+    return line
+
+
+def _miss(video: dict, lines: list[dict], row: dict) -> dict:
+    line = _marked_line(video, lines, row)
     pair = next(matches(line["text"]), None) if base_lang(video["lang"]) == "en" else None
     return _card(video, line, pair) | {"miss": row["id"], "reason": "聞き逃し", "at": row["pos"]}
 
@@ -387,7 +412,11 @@ def video_lesson(store: Store, video_id: str) -> list[dict]:
     settings = store.settings()
     lines = None
     cards = []
-    for row in store.rows("SELECT * FROM misses WHERE video_id=? ORDER BY at DESC,id DESC", video_id):
+    for row in store.rows(
+        "SELECT m.*,c.end FROM misses m LEFT JOIN miss_ranges c ON c.miss_id=m.id "
+        "WHERE m.video_id=? ORDER BY m.at DESC,m.id DESC",
+        video_id,
+    ):
         lines = lines or _lines(store, video)
         cards.append(_miss(video, lines, row))
     cards += suggestions(store, video, lines, settings["daily"], exclude=set())
@@ -399,11 +428,11 @@ def _unresolved(store):
     # this even when today's graded slots are full, without decoding the
     # entire transcript for every mark still waiting for live captions.
     return store.rows(
-        "SELECT m.*,v.title,COALESCE(("
+        "SELECT m.*,c.end,v.title,COALESCE(("
         "SELECT u.end>m.pos-? FROM units u WHERE u.video_id=m.video_id AND u.start<=m.pos "
         "ORDER BY u.start DESC LIMIT 1),0) AS ready "
         "FROM misses m JOIN videos v ON v.id=m.video_id LEFT JOIN resolved_misses r ON r.miss_id=m.id "
-        "WHERE r.miss_id IS NULL ORDER BY m.at DESC,m.id DESC",
+        "LEFT JOIN miss_ranges c ON c.miss_id=m.id WHERE r.miss_id IS NULL ORDER BY m.at DESC,m.id DESC",
         REACTION_MS + GRACE_MS,
     )
 
@@ -517,6 +546,9 @@ def lesson(store: Store) -> dict:
         # No grade or daily slot for a scene until its subtitle arrives.
         result["pending"] = {"video_id": pending["video_id"], "title": pending["title"], "at": pending["pos"]}
     if done >= limit:
+        latest = next((m for m in marks if m["ready"]), None)
+        if latest:
+            result["latest_miss"] = {k: latest[k] for k in ("video_id", "title", "pos")}
         return result
     reviewed = store.rows(
         "SELECT p.text,p.lang,p.context,COALESCE(s.video_id,p.video_id) AS video_id,COALESCE(s.start,p.start) AS start, "

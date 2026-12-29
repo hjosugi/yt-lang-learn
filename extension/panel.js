@@ -17,6 +17,8 @@ let renderedFrom = 0
 let ms = 0
 let requestId = 0
 let resultPage = null
+let marks = new Set()
+let marksRequest = 0
 let debounce
 const DISPLAY = 19
 const query = () => $("query").value.trim()
@@ -105,22 +107,24 @@ function buildRow(group) {
   words.append(text, tr)
   const save = $("save-phrase").content.firstElementChild.cloneNode(true)
   const hint = save.title
-  let reset
+  const key = group.start + "\n" + group.text
+  row.markSaved = () => {
+    const saved = marks.has(key)
+    save.classList.toggle("saved", saved)
+    save.title = saved ? "この字幕から保存済み。別の部分も選んで保存できます" : hint
+    save.setAttribute("aria-description", save.title)
+  }
+  row.markSaved()
   save.addEventListener("mousedown", (event) => event.preventDefault()) // keep the selection
   save.addEventListener("click", async () => {
     const phrase = ytllPhrase(videoId, group, text, getSelection())
     try {
-      await ytllApi("/api/phrases", phrase)
-      clearTimeout(reset)
-      save.classList.add("saved")
-      save.title = "保存済み"
-      $("saved").textContent = "フレーズを保存しました"
-      // Allow a second selection from the same sentence.
-      reset = setTimeout(() => {
-        save.classList.remove("saved")
-        save.title = hint
-        $("saved").textContent = ""
-      }, 1500)
+      const saved = await ytllApi("/api/phrases", phrase)
+      if (phrase.video_id !== videoId) return
+      marks.add(key)
+      row.markSaved()
+      $("saved").textContent = saved.new ? "フレーズを保存しました" : "このフレーズは保存済みです"
+      chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
       say(error.message, true)
     }
@@ -210,10 +214,13 @@ async function search(offset = 0) {
 
 function reset(id) {
   videoId = id
+  marks.clear()
+  if (id) loadMarks()
   captionKey = null
   clearResults()
   $("query").value = ""
   $("links").hidden = !id
+  $("tools").hidden = !id || $("lines").hidden
   names = {}
   cues = []
   render()
@@ -234,7 +241,6 @@ async function refresh() {
     return
   }
   tabId = tab.id
-  if (place === "left" || place === "inside") YtllTheme.follow(state.around)
   ms = Math.floor(state.ms)
   if (state.videoId !== videoId) {
     reset(state.videoId)
@@ -278,16 +284,39 @@ $("next").onclick = () => resultPage && search(resultPage.offset + resultPage.si
 
 // ---- phrases ----------------------------------------------------------------------------------
 
+async function loadMarks() {
+  const request = ++marksRequest
+  if (!videoId) return
+  try {
+    const saved = await ytllApi("/api/phrases?view=marks&video=" + videoId)
+    if (request !== marksRequest || !videoId) return
+    marks = new Set(saved.map((item) => item.start + "\n" + item.source))
+    for (const row of rows) row.markSaved()
+  } catch {
+    // A missing list of bookmarks shouldn't interrupt playback.
+  }
+}
+
 let phraseRequest = 0
-async function showPhrases() {
+async function showPhrases(offset = 0) {
   const request = ++phraseRequest
   const all = document.querySelector("[name=range]:checked").value === "all"
   const list = $("phrase-list")
   try {
-    const found = all || videoId ? await ytllApi("/api/phrases" + (all ? "" : "?video=" + videoId)) : []
+    const params = new URLSearchParams({ view: "panel", offset })
+    if (!all && videoId) params.set("video", videoId)
+    const page = all || videoId ? await ytllApi("/api/phrases?" + params) : { items: [], count: 0, size: 50 }
     if (request !== phraseRequest) return
-    list.replaceChildren(...found.map(phraseRow))
-    $("phrase-note").textContent = found.length
+    say("")
+    $("phrase-pager").hidden = page.count <= page.size
+    $("phrase-prev").disabled = !offset
+    $("phrase-next").disabled = offset + page.items.length >= page.count
+    $("phrase-prev").onclick = () => showPhrases(Math.max(0, offset - page.size))
+    $("phrase-next").onclick = () => showPhrases(offset + page.size)
+    $("phrase-count").textContent = offset + 1 + "–" + (offset + page.items.length) + " / " + page.count
+    list.replaceChildren(...page.items.map(phraseRow))
+    scrollTo(0, 0)
+    $("phrase-note").textContent = page.items.length
       ? ""
       : all
         ? "フレーズはまだありません。字幕の横のしおりを押すと保存できます。"
@@ -310,6 +339,7 @@ function phraseRow(phrase) {
     time.href = `http://127.0.0.1:4820/#read/${phrase.video_id}/${phrase.start}`
   }
   const words = make("div", "words")
+  if (!here && phrase.title) words.append(make("p", "note", phrase.title))
   const text = make("p", "", phrase.text)
   text.lang = phrase.lang
   words.append(text, make("p", "tr", phrase.tr))
@@ -318,12 +348,17 @@ function phraseRow(phrase) {
   return row
 }
 
-for (const radio of document.querySelectorAll("[name=range]")) radio.addEventListener("change", showPhrases)
+for (const radio of document.querySelectorAll("[name=range]")) radio.addEventListener("change", () => showPhrases())
 
 // ---- settings -------------------------------------------------------------------------------
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !changes.settings) return
+  if (area !== "local") return
+  if (changes.ytllUpdated) {
+    loadMarks()
+    if (!$("phrases").hidden) showPhrases()
+  }
+  if (!changes.settings) return
   const before = settings
   settings = ytllSettings(changes.settings.newValue)
   YtllTheme.set(settings.theme)
@@ -341,9 +376,19 @@ function openTab(tab) {
     each.tabIndex = on ? 0 : -1
     $(each.getAttribute("aria-controls")).hidden = !on
   }
-  $("tools").hidden = tab !== tabs[0]
+  $("tools").hidden = !videoId || tab !== tabs[0]
   $("phrase-tools").hidden = tab !== tabs[1]
-  if (tab === tabs[1]) showPhrases()
+  say("")
+  if (tab === tabs[1]) {
+    ++requestId
+    clearTimeout(debounce)
+    showPhrases()
+  } else {
+    ++phraseRequest
+    loadMarks()
+    if (query()) search(resultPage?.offset ?? 0)
+    else render()
+  }
 }
 
 for (const tab of tabs) {

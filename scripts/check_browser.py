@@ -94,11 +94,15 @@ def look(work):
     sample(work)
     with serving(store, Engine(store), work) as port:
         node("browser-look.cjs", port, work)
-        assert store.settings()["history_skip"] == "en"
+        assert store.settings()["history_skip"] == ""
         assert store.settings()["theme"] == "dark"
         assert store.settings()["hermes_host"] == "nixos"
-        assert store.settings()["ai"] == "auto" and store.settings()["ai_quality"] == "best"
+        assert store.settings()["ai"] == "off"
         assert [p["text"] for p in store.rows("SELECT text FROM phrases")] == ["No."]
+        assert store.row("SELECT pos,end FROM misses m JOIN miss_ranges r ON m.id=r.miss_id") == {
+            "pos": 1800,
+            "end": 2400,
+        }
         assert store.row("SELECT name FROM speakers WHERE id=2")["name"] == "Bob"
     store.close()
 

@@ -373,3 +373,54 @@ def test_early_queue_schema_and_interrupted_sync(tmp_path):
     ]
     assert db.row("SELECT COUNT(*) AS n FROM watches")["n"] == 3
     db.close()
+
+
+def test_cancel_and_dismiss_survive_late_result_and_restart(app):
+    app.enqueue(V)
+    job = app.active()[0]
+    app._state(job, "running")
+    app._finish(V, audio=True)
+    app.cancel(V)
+    app._state(job, "done")
+    app._finish(V, audio=True)
+    assert not app.engine.views.get(V)
+    app.recover()
+    app.enqueue(V)
+    assert app.active()[0]["state"] == "cancelled"
+    app.retry(V)
+    app._state(job, "failed")
+    app.cancel(V, dismiss=True)
+    assert not app.active()
+    assert app.store.units(V)
+
+
+def test_export_waiting_and_running_can_stop(app, monkeypatch):
+    import threading
+    import time
+
+    from ytll import server
+
+    started, resume = threading.Event(), threading.Event()
+
+    def fake_video(*args, check, **kwargs):
+        started.set()
+        resume.wait(timeout=3)
+        check()
+        pytest.fail("cancelled export reached final save")
+
+    monkeypatch.setattr(server, "make_video", fake_video)
+    service = server.App(app.store, app.engine)
+    first = service.start_export(app.store.video(V), {"section": None})
+    assert started.wait(timeout=3)
+    next_job = service.start_export(app.store.video(V), {"section": None})
+    service.cancel_export(next_job["id"], False)
+    service.cancel_export(first["id"], False)
+    assert [j["state"] for j in service.exports] == ["cancelled", "cancelling"]
+    resume.set()
+    for _ in range(100):
+        if service.exports[1]["state"] == "cancelled":
+            break
+        time.sleep(0.01)
+    for job in (first, next_job):
+        service.cancel_export(job["id"], True)
+    assert not service.exports

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from operator import itemgetter
 from pathlib import Path
 
-from . import quality, textindex, translations, turns
+from . import models, quality, textindex, translations, turns
 from .env import folder
 from .text import Unit, base_lang
 
@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS misses(
   id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   pos INTEGER NOT NULL, at INTEGER NOT NULL, UNIQUE(video_id,pos));
+CREATE TABLE IF NOT EXISTS miss_ranges(
+  miss_id INTEGER PRIMARY KEY REFERENCES misses(id) ON DELETE CASCADE, end INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS resolved_misses(
   miss_id INTEGER PRIMARY KEY REFERENCES misses(id) ON DELETE CASCADE, answered INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lesson_cards(
@@ -127,6 +129,7 @@ DEFAULTS = {
     "theme": "auto",  # auto | light | dark, for the pages and the extension
     "history_skip": "",  # languages of videos that leave no viewing history, such as "ja,und"
     "git_dir": "",  # folder of the repository that receives the notes; empty while it is not used
+    "git_mode": "git",  # existing folders used Git before plain file export was available
     "git_auto": "on",
     "git_history": "off",  # viewing history is private: only on request
     "hermes_to": "telegram",  # where `hermes send` delivers phrases
@@ -140,6 +143,7 @@ CHOICES = {
     "ai_quality": set(quality.LEVELS),
     "speakers": {"on", "off"},
     "theme": {"auto", "light", "dark"},
+    "git_mode": {"git", "local"},
     "git_auto": {"on", "off"},
     "git_history": {"on", "off"},
 }
@@ -291,11 +295,14 @@ class Store:
 
     def settings(self) -> dict:
         saved = {r["key"]: json.loads(r["value"]) for r in self.rows("SELECT * FROM settings")}
-        return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
+        current = DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
+        return current | models.defaults(current | saved)
 
     def update_settings(self, values: dict) -> dict:
         with self.transaction():
             before = self.settings()
+            values = dict(values)
+            models.validate(values, before)
             self._update(values)
             saved = self.settings()
             if any(saved[k] != before[k] for k in ("native", "learning")):
@@ -304,9 +311,11 @@ class Store:
 
     def _update(self, values: dict) -> None:
         for key, value in values.items():
-            if key not in DEFAULTS:
+            if key in models.FIELDS:
+                pass  # The model and effort are checked together before any writes.
+            elif key not in DEFAULTS:
                 continue
-            if isinstance(DEFAULTS[key], int):
+            elif isinstance(DEFAULTS[key], int):
                 try:
                     value = max(1, min(10 if key == "daily" else 60, int(value)))
                 except (TypeError, ValueError, OverflowError) as error:
@@ -317,7 +326,7 @@ class Store:
                 value = value.strip()
                 if key == "history_skip":
                     codes = sorted({base_lang(code.strip()) for code in value.split(",") if code.strip()})
-                    if any(not re.fullmatch("[a-z]{2,3}", code) for code in codes):
+                    if any(code != "*" and not re.fullmatch("[a-z]{2,3}", code) for code in codes):
                         raise ValueError("言語の指定を確認してください")
                     value = ",".join(codes)
                 if key == "hermes_host" and value and not HOST.fullmatch(value):
@@ -333,6 +342,10 @@ class Store:
     def keeps_history(self, video: dict | None) -> bool:
         """Viewings are not recorded for languages the user left out. An unknown one is, for now."""
         skipped = self.settings()["history_skip"]
+        # A leading * means only the selected languages are allowed, including after
+        # "clear all" followed by a single check. Unidentified videos wait for detection.
+        if skipped.startswith("*"):
+            return bool(video and base_lang(video["lang"]) in skipped.split(","))
         if not skipped or not video:
             return True
         lang = base_lang(video["lang"]) or (UNKNOWN if video["checked_at"] else "")

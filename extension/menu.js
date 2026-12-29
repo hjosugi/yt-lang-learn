@@ -1,0 +1,138 @@
+"use strict"
+const $ = (id) => document.getElementById(id)
+let tab, state, settings
+let capturing = false
+let busy = false
+
+function say(message, error = false) {
+  $("result").textContent = message
+  $("result").hidden = !message
+  $("result").classList.toggle("error", error)
+}
+
+function show() {
+  $("on").checked = settings.on && !settings.folded
+  $("placement").value = settings.placement
+  $("count").value = settings.count === 1 ? "1" : settings.count + "-" + settings.advance
+  $("auto-size").checked = !settings.fontSize
+  if (document.activeElement !== $("font-size")) $("font-size").value = ytllFontSize(settings, state?.playerHeight)
+  for (const button of document.querySelectorAll("[data-list]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.list === settings.list && !settings.listFolded))
+  }
+}
+
+async function save(values) {
+  settings = await ytllSave(values)
+  show()
+}
+
+$("on").onchange = () => save({ on: $("on").checked, folded: false })
+$("placement").onchange = () => save({ placement: $("placement").value })
+$("count").onchange = () => {
+  const [count, advance = settings.advance] = $("count").value.split("-")
+  save({ count: Number(count), advance })
+}
+$("auto-size").onchange = () => save({ fontSize: $("auto-size").checked ? 0 : Number($("font-size").value), size: 100 })
+$("font-size").onchange = () => {
+  if ($("font-size").reportValidity()) save({ fontSize: $("font-size").valueAsNumber })
+  else $("font-size").value = ytllFontSize(settings, state?.playerHeight)
+}
+
+for (const button of document.querySelectorAll("[data-page]")) {
+  button.onclick = () => chrome.tabs.create({ url: `popup.html?tab=${tab.id}#${button.dataset.page}` })
+}
+for (const button of document.querySelectorAll("[data-list]")) {
+  button.onclick = () => {
+    chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
+    save({ list: button.getAttribute("aria-pressed") === "true" ? "none" : button.dataset.list, listFolded: false })
+  }
+}
+$("open-side").onclick = async () => {
+  try {
+    await chrome.sidePanel.open({ tabId: tab.id })
+    await save({ list: "none" })
+    window.close()
+  } catch (error) {
+    say(error.message, true)
+  }
+}
+$("open-tab").onclick = async () => {
+  chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
+  await save({ list: "none" })
+  chrome.tabs.create({ url: `panel.html?tab=${tab.id}` })
+}
+
+const worker = (type, values = {}) => chrome.runtime.sendMessage({ to: "worker", type, tabId: tab.id, ...values })
+
+async function refresh() {
+  const [current, capture] = await Promise.all([
+    chrome.tabs.sendMessage(tab.id, { to: "content", type: "state" }).catch(() => null),
+    worker("capture-state"),
+  ])
+  if (busy) return
+  if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value)) say("")
+  state = current
+  capturing = Boolean(capture?.value)
+  $("audio").hidden = !capturing && !ytllNeedsAudio(state)
+  $("locations").hidden = $("video-actions").hidden = !state?.hasVideo
+  $("recording").textContent = capturing ? "音声取り込み中" : state?.live ? "ライブ字幕" : "音声から字幕を作る"
+  $("recording").classList.toggle("active", capturing)
+  $("capture").textContent = capturing ? "取り込みを停止" : "このタブの音声を取り込む"
+  $("capture").className = capturing ? "btn btn-primary" : "btn btn-outline-secondary"
+  $("capture").disabled = !capturing && Boolean(state?.offline)
+  const messages = [capture?.status, ...Object.values(state?.status?.messages ?? {})].filter(Boolean)
+  $("progress").hidden = !messages.length
+  $("status").textContent = messages.join("　")
+  if (capturing && capture?.problem) say(capture.status, true)
+  else if (state?.offline) say("端末のサーバーに接続できません。", true)
+  else if (state?.status?.messages?.ai) say(state.status.messages.ai, true)
+  else if (!state && tab.url?.startsWith("https://www.youtube.com/")) say("ページを再読み込みしてください。")
+  else if ($("result").classList.contains("error") && !failure) say("")
+  show()
+}
+
+let failure = false
+$("capture").onclick = async () => {
+  failure = false
+  busy = true
+  $("capture").disabled = true
+  try {
+    const result = capturing ? await worker("capture-stop") : await worker("capture-start", {
+      streamId: await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }), videoId: state.videoId,
+    })
+    if (result.error) throw new Error(result.error)
+    say("")
+  } catch (error) {
+    failure = true
+    say(error.message, true)
+  } finally {
+    busy = false
+    await refresh()
+  }
+}
+
+;(async () => {
+  ;[tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  settings = ytllSettings((await chrome.storage.local.get("settings")).settings)
+  YtllTheme.set(settings.theme)
+  show()
+  await refresh()
+  setInterval(refresh, 2000)
+  worker("sync").catch(() => {})
+  try {
+    const { settings: server, translation_check: last, ai: available } = await ytllApi("/api/ping")
+    YtllTheme.set(server.theme)
+    const names = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", muse: "Muse Code", local: "端末内翻訳", auto: "自動切り替え" }
+    const date = last && new Date(last.at * 1000).toLocaleString("ja-JP", {month:"numeric",day:"numeric",hour:"numeric",minute:"2-digit"})
+    const unsupported = server.ai === "local" && state?.status?.lang && (state.status.lang.split("-")[0] !== "en" || state.status.target !== "ja")
+    $("method").textContent = server.ai === "off" ? "新しい字幕の翻訳はオフ"
+      : unsupported ? "端末内翻訳はこの動画に未対応"
+      : !available.length ? names[server.ai] + (server.ai === "local" ? "　モデルが必要です" : "　利用できません。設定を確認してください")
+      : names[server.ai] + "　" + (last ? (server.ai === "auto" ? names[last.provider] + " " : "") + date + " 試訳成功" : "試訳は未確認")
+  } catch {
+    $("method").textContent = "学習用サーバーに接続できません。端末で ytll serve を実行してください。"
+    $("translate").hidden = true
+    $("reconnect").hidden = false
+    $("reconnect").onclick = () => location.reload()
+  }
+})()

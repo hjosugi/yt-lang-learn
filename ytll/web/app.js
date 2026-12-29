@@ -1,3 +1,4 @@
+import { storage } from "./storage.js"
 import { practice, showReview, stopSound } from "./listen.js"
 import { showHistory } from "./videos.js"
 import { showPhrases } from "./phrases.js"
@@ -35,7 +36,7 @@ async function api(path, body) {
     })
   } catch (error) {
     if (signal.aborted) throw error
-    throw new Error("サーバーに接続できません。ytll serve を実行してください。")
+    throw new Error("このPCの端末で ytll serve を実行し、サーバーが起動したらもう一度お試しください。")
   }
   const value = await response.json()
   if (!response.ok) throw new Error(value.error)
@@ -198,12 +199,25 @@ const link = (href, text) => el("a", { href, target: "_blank", rel: "noreferrer"
 
 // ---- exports ------------------------------------------------------------------------------------
 
-const STATES = { paused: "一時停止中", waiting: "待機中", running: "作成中", done: "完了", failed: "失敗" }
+const STATES = { cancelled: "キャンセル済み", cancelling: "停止中", saving: "保存中", paused: "一時停止中", waiting: "待機中", running: "作成中", done: "完了", failed: "失敗" }
 
 async function showExports() {
   const jobs = await api("/api/exports")
   const takeout = jobs.find((job) => job.mode === "takeout")
   const paused = takeout?.state === "paused"
+  const actions = (job) => {
+    if (job.mode === "takeout" || ["saving", "cancelling"].includes(job.state)) return null
+    const path = ["captions", "full"].includes(job.mode) ? `/api/videos/${job.video_id}` : `/api/exports/${job.id}`
+    const button = (label, operation, body = {}) => action(label, async () => {
+      await api(path + operation, body)
+      if (location.hash === "#exports") await open()
+    }, false, true)
+    if (["running", "waiting"].includes(job.state)) return button("キャンセル", "/cancel", { mode: job.mode })
+    return el("div.bar", {},
+      job.mode === "captions" ? button(job.state === "failed" ? "もう一度試す" : "再開", "/retry") : null,
+      button("一覧から外す", "/cancel", { dismiss: true }),
+    )
+  }
   main.replaceChildren(
     el(
       "div.bar.apart",
@@ -212,7 +226,7 @@ async function showExports() {
       takeout
         ? action(paused ? "履歴の字幕取得を再開" : "履歴の字幕取得を一時停止", async () => {
             await api("/api/settings", { takeout: paused ? "on" : "off" })
-            await showExports()
+            await open()
           })
         : null,
     ),
@@ -229,19 +243,10 @@ async function showExports() {
                 "div",
                 {},
                 el("h2", {}, job.title || job.video_id),
+                job.mode === "takeout" ? null : el("p.note", {}, job.mode === "full" ? "全編の字幕と翻訳" : job.mode ? "字幕の作成" : "動画の書き出し"),
                 el("p.note", {}, job.path || job.message),
               ),
-              job.mode && job.state === "failed"
-                ? action(
-                    "もう一度試す",
-                    async () => {
-                      await api(`/api/videos/${job.video_id}/retry`, {})
-                      await showExports()
-                    },
-                    false,
-                    true,
-                  )
-                : null,
+              actions(job),
             ),
           ),
         )
@@ -251,8 +256,11 @@ async function showExports() {
           "動いている作業はありません。「視聴履歴」で「保存・管理」から「字幕付きの動画を作る」を選ぶと、進み具合がここに出ます。",
         ),
   )
-  if (jobs.some((job) => job.state === "waiting" || job.state === "running")) {
-    setTimeout(() => location.hash === "#exports" && !document.querySelector(".modal") && open(), 1500)
+  if (jobs.some((job) => ["waiting", "running", "cancelling", "saving"].includes(job.state))) {
+    const timer = setInterval(() => {
+      if (location.hash === "#exports" && !document.querySelector(".modal, .jobs :focus, .jobs button:hover")) open()
+    }, 1500)
+    page.signal.addEventListener("abort", () => clearInterval(timer), { once: true })
   }
 }
 
@@ -277,32 +285,10 @@ const LANGUAGES = {
   hi: "ヒンディー語",
 }
 
-/** What the repository holds now, and a way to record at once. */
-function gitStatus(git) {
-  if (git.error) return `前回の記録に失敗しました。${git.error}`
-  if (!git.ready) return "フォルダーを指定して「今すぐ記録」を押すと、git のリポジトリを作ります。"
-  const last = git.commit ? `最後の記録は ${day(git.at)} (${git.commit})。` : "まだ記録はありません。"
-  return last + (git.remote ? "リモートにも送ります。" : "リモートがないため、このPCだけに残ります。")
-}
-
 async function showSettings() {
-  const [{ settings }, { git, hermes }] = await Promise.all([api("/api/ping"), api("/api/connections")])
-  const gitNote = el("span", { role: "status" }, gitStatus(git))
-  const translationNote = el("span", { role: "status" })
-  const describeTranslator = ({ ai, native, learning }) => {
-    const quality = document.getElementById("set-ai_quality")
-    if (quality) quality.disabled = ai === "off" || ai === "local"
-    if (ai === "off") translationNote.textContent = "新しい訳を作りません。保存済みの訳は残ります。"
-    else if (ai === "local") {
-      const englishJapanese = (native === "ja" && learning === "en") || (native === "en" && learning === "ja")
-      translationNote.textContent = englishJapanese
-        ? "初回に約125 MBの英日翻訳モデルを取得します。"
-        : "端末内で訳せるのは英語から日本語だけです。ほかの言語には外部の翻訳方法を選んでください。"
-    } else {
-      translationNote.textContent = "字幕を外部に送り、選んだサービスの利用枠を使います。"
-      if (ai === "hermes") translationNote.textContent += "Hermes の接続先によっては従量料金がかかります。"
-    }
-  }
+  const [{ settings }, { git, hermes, models, local_installed: installed }] = await Promise.all([
+    api("/api/ping"), api("/api/connections"),
+  ])
   const field = (name, label, control, note) => {
     control.id = `set-${name}`
     control.name = name
@@ -313,7 +299,7 @@ async function showSettings() {
       el("div", {}, control, note ? el("p.note", {}, note) : null),
     )
   }
-  const pick = (name, label, options, note) =>
+  const pick = (name, label, options, note, selected = settings[name]) =>
     field(
       name,
       label,
@@ -321,7 +307,7 @@ async function showSettings() {
         "select.form-select",
         {},
         ...Object.entries(options).map(([value, text]) =>
-          el("option", { value, selected: value === String(settings[name]) }, text),
+          el("option", { value, selected: value === String(selected) }, text),
         ),
       ),
       note,
@@ -340,32 +326,191 @@ async function showSettings() {
       el("label.form-check-label", { htmlFor: id }, label, note ? el("span.note", {}, note) : null),
     )
   }
-  const skipped = settings.history_skip.split(",")
+  const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
+  const supportsLocal = ({ native, learning }) => [native, learning].sort().join(",") === "en,ja"
+  const draft = { ...settings }
+  const local = el("div.bar", {})
+  const downloaded = () => local.replaceChildren(el("span.note", {}, "英日モデルをダウンロード済み"))
+  if (installed) downloaded()
+  else local.append(action("英日モデルをダウンロード（約125 MB）", async (button) => {
+    const label = button.textContent
+    button.textContent = "ダウンロード中…"
+    try {
+      await api("/api/models/local", {})
+      downloaded()
+      describeTranslator()
+    } finally {
+      button.textContent = label
+    }
+  }))
+  const translation = group("翻訳")
+  const methods = { off: "訳さない", local: "端末内翻訳", ...providers, auto: "自動切り替え" }
+  const testResult = (last) => el("div.stack.tight", {},
+    el("strong", {}, methods[last.provider], " で翻訳できました　", day(last.at)),
+    el("p", {}, last.sample, el("br"), last.translation),
+    el("p.note", {}, "適用済みです。動画のタブに戻ると、この設定で新しい字幕を訳します。"))
+  let request = 0
+  function describeTranslator() {
+    const version = ++request
+    const { ai } = draft
+    const available = supportsLocal(settings)
+    const options = { ...methods }
+    if (!available) delete options.local
+    const note = {
+      off: available
+        ? "英語から日本語なら「端末内翻訳」を選ぶと、このPCだけで試せます。保存済みの訳は残ります。"
+        : "端末内翻訳は英語から日本語のみです。他の翻訳方法を選ぶと試訳できます。保存済みの訳は残ります。",
+      local: "英語の音声・字幕を日本語に訳します。字幕を外部に送りません。",
+      auto: "まず Claude Code に送ります。使えない場合や回答を読み取れない場合は Codex に送ります。",
+      hermes: "Hermes の接続先によっては従量料金がかかります。",
+      codex: "このPCの Codex CLI のログインを使います。アプリへの API キー登録は不要です。",
+    }[ai] ?? `このPCの ${providers[ai]} を使います。`
+    const method = pick("ai", "翻訳方法", options, note, ai)
+    translation.replaceChildren(el("legend", {}, "翻訳"), method)
+    if (ai === "off") {
+      if (settings.ai === "local" && !available) translation.append(el("p.note", {}, "この言語の組み合わせでは端末内翻訳は使えません。"))
+      return
+    }
+    if (ai === "local") translation.append(local)
+    const choices = { ai }
+    for (const name of ai === "auto" ? ["claude", "codex"] : ai in models ? [ai] : []) {
+      const prefix = ai === "auto" ? providers[name] + " の" : ""
+      const model = name + "_model"
+      const effort = name + "_effort"
+      const keys = Object.keys(models[name])
+      const labels = (items) => Object.fromEntries(items.map((id) => [id, id || "既定の設定"]))
+      if (keys.length > 1 || keys[0]) translation.append(pick(model, prefix + "モデル", labels(keys), "", draft[model]))
+      const efforts = models[name][draft[model]]
+      if (!efforts.includes(draft[effort])) draft[effort] = efforts[0]
+      if (efforts.length > 1) translation.append(pick(effort, prefix + "推論の強さ", labels(efforts), "", draft[effort]))
+      choices[model] = draft[model]
+      choices[effort] = draft[effort]
+    }
+    let changed = Object.keys(choices).some((name) => choices[name] !== settings[name])
+    const state = el("div.stack.tight", { role: "status" }, "利用状況を確認中…")
+    method.after(state)
+    const result = el("div", { role: "status" })
+    const dirty = el("p", { hidden: !changed }, "未適用　現在の設定は「" + methods[settings.ai] + "」です。")
+    const reset = action("元に戻す", () => {
+      Object.assign(draft, settings)
+      describeTranslator()
+    })
+    reset.hidden = !changed
+    const test = action(changed ? "翻訳を試して適用" : "翻訳を試す", async () => {
+      translation.disabled = true
+      retry.disabled = true
+      result.replaceChildren("見本の字幕を翻訳しています…")
+      try {
+        const done = await api("/api/translation/test", choices)
+        Object.assign(settings, done.settings)
+        Object.assign(draft, settings)
+        result.replaceChildren(testResult(done.last))
+        changed = false
+        dirty.hidden = reset.hidden = true
+        test.textContent = "もう一度試す"
+        test.className = "btn btn-outline-secondary"
+      } catch (error) {
+        result.replaceChildren(el("p.failed", {}, "翻訳テスト失敗　", error.message, " 設定は変更していません。"))
+      } finally {
+        retry.disabled = false
+        translation.disabled = false
+      }
+    }, true)
+    test.disabled = true
+    const inspect = async () => {
+      test.disabled = true
+      const { state: checks, last, paused = [], issues = {} } = await api("/api/translation/status", choices)
+      if (version !== request || translation.disabled) return
+      const labels = { signed_in: "ログイン済み", missing: "未インストール", login: "ログインが必要", installed: "インストール済み", unknown: "ログイン状態を確認できません" }
+      state.replaceChildren(...Object.entries(checks).map(([name, check]) => {
+        if (name === "local") {
+          if (check === "installed") downloaded()
+          return document.createTextNode(check === "installed" ? "" : "モデルが必要です。")
+        }
+        for (const control of translation.querySelectorAll("[name^='" + name + "_']")) {
+          control.closest(".field").hidden = ["missing", "login"].includes(check)
+        }
+        const item = el("p", {}, methods[name] + "　" + labels[check])
+        if (paused.includes(name)) item.append(el("span.failed", {}, "　翻訳を休止中です。", issues[name], "試訳が成功すると再開します。"))
+        if (check === "login") item.append("　端末で ", el("code", {}, name === "codex" ? "codex login" : "claude auth login"), " を実行してください。")
+        if (check === "missing" && name === "muse") item.append("　端末で muse を使えるようにしてください。")
+        if (check === "missing" && name !== "muse") item.append("　", link({
+          codex: "https://developers.openai.com/codex/cli/",
+          claude: "https://code.claude.com/docs/ja/quickstart",
+          hermes: "https://hermes-agent.nousresearch.com/docs/getting-started/installation/",
+        }[name], "導入方法"))
+        return item
+      }))
+      test.disabled = Object.values(checks).every((check) => ["missing", "login"].includes(check))
+      test.className = "btn " + (last && !changed ? "btn-outline-secondary" : "btn-primary")
+      result.replaceChildren(last && !changed ? testResult(last) : el("p.note", {}, "この設定での翻訳は未確認です。"))
+    }
+    const retry = action("状態を更新", inspect, false, true)
+    translation.append(dirty, result, el("div.bar", {}, test, retry, reset))
+    if (ai !== "local") translation.append(
+      el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"),
+      number("ai_ahead_min", "先読み時間（分・即時保存）", 60))
+    inspect().catch(() => { state.textContent = "利用状況を確認できません。状態を更新してください。" })
+  }
+  if (draft.ai === "local" && !supportsLocal(settings)) {
+    draft.ai = "off"
+  }
+  describeTranslator()
+  const skipped = settings.history_skip.split(",").filter((code) => code !== "*")
+  const keeps = (code) => {
+    const rules = settings.history_skip.split(",")
+    return rules.includes("*") === rules.includes(code)
+  }
   const languages = [
-    ...new Set([...Object.keys(LANGUAGES).map((code) => code.split("-")[0]), ...skipped, "und"]),
-  ].filter(Boolean)
+    ...new Set([...Object.keys(LANGUAGES).map((code) => code.split("-")[0]), ...skipped]),
+  ].filter((code) => code && code !== "und")
   const languageName = (code) =>
-    code === "und"
-      ? "分からない"
-      : code === "zh"
-        ? "中国語"
-        : (LANGUAGES[code] ?? new Intl.DisplayNames("ja", { type: "language" }).of(code))
+    code === "zh" ? "中国語" : (LANGUAGES[code] ?? new Intl.DisplayNames("ja", { type: "language" }).of(code))
   const history = el(
     "div.languages",
     {},
     ...languages.map((code) => {
-      const box = flag(`history-${code}`, languageName(code), "", !skipped.includes(code))
+      const box = flag(`history-${code}`, languageName(code), "", keeps(code))
       box.firstChild.dataset.language = code
       return box
     }),
   )
-  const record = action("今すぐ記録", async () => {
-    const done = await api("/api/git/sync", {})
-    gitNote.textContent = gitStatus(done)
-    const { added, changed, removed } = done.taken
-    const taken = added + changed + removed ? `ほかのPCの変更を ${added + changed + removed}件取り込みました。` : ""
-    say((done.committed ? "記録しました。" : "新しい記録はありません。") + taken)
-  })
+  const boxes = [...history.querySelectorAll("input")]
+  const count = el("span.note", { role: "status" })
+  const historyControls = el("div.bar", {},
+    ...[true, false].map((checked) => el("button.btn.btn-sm.btn-outline-secondary", {
+      type: "button", onclick: () => {
+        for (const box of boxes) box.checked = checked
+        saveHistory(true)
+      },
+    }, checked ? "すべて選択" : "すべて解除")),
+    count,
+  )
+  function countSelected() {
+    const selected = boxes.filter((box) => box.checked).length
+    count.textContent = `${selected} / ${boxes.length} 選択中`
+  }
+  countSelected()
+  async function saveHistory(bulk = false) {
+    const off = boxes.filter((box) => !box.checked).map((box) => box.dataset.language)
+    const only = off.length === boxes.length || (!bulk && settings.history_skip.startsWith("*"))
+    const codes = only ? ["*", ...boxes.filter((box) => box.checked).map((box) => box.dataset.language)] : off
+    if (!only && !bulk && settings.history_skip.split(",").includes("und")) codes.push("und")
+    const controls = [...historyControls.querySelectorAll("button"), ...boxes]
+    for (const control of controls) control.disabled = true
+    countSelected()
+    try {
+      settings.history_skip = (await api("/api/settings", { history_skip: codes.join(",") })).history_skip
+      say("設定を保存しました。")
+    } catch (error) {
+      for (const box of boxes) box.checked = keeps(box.dataset.language)
+      countSelected()
+      say(error.message, true)
+    } finally {
+      for (const control of controls) control.disabled = false
+    }
+  }
+  const saving = storage(settings, git, flag)
   const form = el(
     "form.settings",
     {},
@@ -381,30 +526,7 @@ async function showSettings() {
       ),
       number("daily", "1日の聞き取り問題数", 10, "1〜10問。"),
     ),
-    group(
-      "訳",
-      pick(
-        "ai",
-        "訳す方法",
-        {
-          local: "この PC の中で訳す (英語 → 日本語)",
-          muse: "Muse Code",
-          auto: "Claude Code → Codex",
-          claude: "Claude Code",
-          codex: "Codex",
-          hermes: "Hermes Agent",
-          off: "訳さない",
-        },
-        translationNote,
-      ),
-      pick(
-        "ai_quality",
-        "AI の訳の質",
-        { fast: "軽い", high: "高い", best: "最高" },
-        "Claude Code では Haiku、Sonnet、Opus、Codex と Muse Code では考える深さが変わります。質を上げると、見ている場面の先から訳し直します。",
-      ),
-      number("ai_ahead_min", "何分先まで訳すか", 60),
-    ),
+    translation,
     group(
       "話者",
       flag(
@@ -415,10 +537,11 @@ async function showSettings() {
     ),
     group(
       "表示",
-      pick("theme", "明るさ", { auto: "自動 (PC と YouTube に合わせる)", light: "ライト", dark: "ダーク" }),
+      pick("theme", "テーマ", { auto: "システム設定", light: "ライト", dark: "ダーク" }),
     ),
     group(
       "視聴履歴に残す動画の言語",
+      historyControls,
       history,
       el("p.note", {}, "外した言語の動画は、これから見ても履歴に残りません。すでにある履歴は消えません。"),
     ),
@@ -436,60 +559,86 @@ async function showSettings() {
         base: "速さを優先 (base)",
         tiny: "最も軽い (tiny)",
       }),
-      number("asr_ahead_min", "何分先まで認識するか", 60),
+      number("asr_ahead_min", "優先して認識する範囲（分）", 60, "再生位置からこの分数だけ先までを優先し、その後に残りを処理します。"),
     ),
+    saving,
     group(
-      "Git",
-      text("git_dir", "記録先のフォルダー", "~/yt-notes", gitNote),
-      flag("git_auto", "10分ごとに自動で記録する", "変わったときだけコミットします。"),
-      flag(
-        "git_history",
-        "視聴履歴も記録する",
-        "フレーズ、復習の記録、直した訳はいつも含みます。公開リポジトリでは、記録した内容もすべて公開されます。",
-      ),
-      el("div.bar", {}, record),
-    ),
-    group(
-      "Hermes",
-      text(
-        "hermes_host",
-        "送信に使う PC",
-        "このPC",
-        "別の PC の Hermes から送るときは、SSH の接続先を入れます。例: nixos。空なら、このPCの Hermes を使います。",
-      ),
-      text(
-        "hermes_to",
-        "フレーズの送り先",
-        "telegram",
-        "hermes send の宛先です。例: telegram、discord:チャンネルID。フレーズのページから送れます。",
-      ),
+      "Hermes でフレーズを送る",
+      el("p", {}, "保存したフレーズと訳、メモ、動画リンクを Telegram などに送れます。送信に AI は使いません。"),
+      text("hermes_to", "フレーズの送り先", "telegram", "例　telegram、discord:チャンネルID"),
+      text("hermes_host", "送信に使う PC", "このPC", "このPCなら空欄。別のPCならパスワードなしで接続できる SSH の接続先を入力します。"),
+      el("p", {}, el("a", { href: "#phrases" }, "フレーズを開く"), " → 「チャットに送る」で件数と宛先を確認します。"),
+      el("details", {}, el("summary", {}, "初めてチャットに接続する"),
+        el("ol.steps", {},
+          el("li", {}, "送信に使う PC の端末で ", el("code", {}, "hermes gateway setup"), " を実行し、チャットを接続します。"),
+          el("li", {}, el("code", {}, "hermes send --list"), " で送り先を確認し、上の欄に入力します。"))),
       hermes ? null : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
-      el("p.note", {}, "端末で ytll hermes を実行すると、Hermes との会話からフレーズ集と聞き取りを使えます。"),
+      el("details", {}, el("summary", {}, "Hermes との会話で復習するには"),
+        el("p", {}, "このPCの端末で一度 ", el("code", {}, "ytll hermes"), " を実行します。Hermes に「保存したフレーズから聞き取り問題を出して」と頼めます。")),
+      el("p.note", {}, "字幕を翻訳する場合は「翻訳方法」で Hermes Agent を選びます。チャットへの接続は不要です。"),
     ),
   )
   form.addEventListener("change", async (event) => {
+    const field = event.target
+    if (saving.contains(field) || !field.reportValidity()) return
+    if (field.dataset.language) return saveHistory()
+    const { name } = field
+    const value = field.type === "checkbox" ? (field.checked ? "on" : "off") : field.value
+    const values = { [name]: value }
+    const language = name === "native" || name === "learning"
+    if (translation.contains(field) && name !== "ai_ahead_min" && value !== "off") {
+      draft[name] = value
+      describeTranslator()
+      form.elements.namedItem(name)?.focus({ preventScroll: true })
+      return
+    }
+    const translator = language || name === "ai"
+    if (language && settings.ai === "local" && !supportsLocal({ ...settings, ...values })) values.ai = "off"
+    if (translator) translation.disabled = true
     try {
-      const field = event.target
-      if (!field.reportValidity()) return
-      if (field.dataset.language) {
-        const off = [...history.querySelectorAll("input:not(:checked)")].map((box) => box.dataset.language)
-        await api("/api/settings", { history_skip: off.join(",") })
-      } else {
-        const value = field.type === "checkbox" ? (field.checked ? "on" : "off") : field.value
-        const saved = await api("/api/settings", { [field.name]: value })
-        if (field.type !== "checkbox") field.value = saved[field.name]
-        if (field.name === "theme") YtllTheme.set(saved.theme)
-        if (field.name === "git_dir") gitNote.textContent = gitStatus((await api("/api/connections")).git)
-        describeTranslator(saved)
+      const saved = await api("/api/settings", values)
+      Object.assign(settings, saved)
+      if (field.type !== "checkbox") field.value = saved[name]
+      if (name === "theme") YtllTheme.set(saved.theme)
+      if (name === "asr") adjustAsr()
+      if (translator) {
+        Object.assign(draft, saved)
+        if (draft.ai === "local" && !supportsLocal(settings)) draft.ai = "off"
+        const focused = field === document.activeElement
+        describeTranslator()
+        translation.disabled = false
+        if (focused) form.elements.namedItem(name)?.focus()
       }
-      say("設定を保存しました。")
+      if (name === "ai_ahead_min") say("先読み時間を" + saved[name] + "分に変更しました。")
+      else say(language && values.ai === "off" ? "この言語では端末内翻訳が使えないため、翻訳をオフにしました。" : "設定を保存しました。")
     } catch (error) {
+      if (field.type === "checkbox") field.checked = settings[name] === "on"
+      else field.value = settings[name]
       say(error.message, true)
+    } finally {
+      if (translator) translation.disabled = false
     }
   })
   form.addEventListener("submit", (event) => event.preventDefault())
-  main.replaceChildren(el("h1", {}, "設定"), el("p.note", {}, "変更はすぐに保存されます。"), form)
-  describeTranslator(settings)
+  const sections = el("nav.jump.bar", { "aria-label": "設定項目" })
+  for (const section of form.children) {
+    const title = section.querySelector("legend").textContent.split(" ")[0]
+    section.tabIndex = -1
+    sections.append(el("button", { type: "button", onclick: () => {
+      section.focus({ preventScroll: true })
+      section.scrollIntoView({ block: "start" })
+    } }, section === saving ? "保存・Git" : title))
+  }
+  const adjustAsr = () => {
+    for (const name of ["asr_model", "asr_ahead_min"])
+      form.elements.namedItem(name).closest(".field").hidden = settings.asr === "off"
+  }
+  adjustAsr()
+  main.replaceChildren(el("h1", {}, "設定"), sections, form)
+  if (location.hash === "#settings/translation") {
+    translation.focus({preventScroll:true})
+    translation.scrollIntoView({block:"start",behavior:"instant"})
+  }
 }
 
 // ---- pages --------------------------------------------------------------------------------------
@@ -511,7 +660,7 @@ async function open() {
   const route = location.hash.match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = video
+  const name = location.hash === "#settings/translation" ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)
@@ -526,8 +675,9 @@ async function open() {
     else await PAGES[name]()
   } catch (error) {
     if (active.signal.aborted) return
-    main.replaceChildren()
-    say(error.message, true)
+    main.replaceChildren(el("div.stack", {},
+      el("p.failed", {role:"alert"}, error.message),
+      el("div.bar", {}, action("もう一度読み込む", open))))
   } finally {
     if (!active.signal.aborted) main.removeAttribute("aria-busy")
   }

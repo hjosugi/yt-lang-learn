@@ -15,7 +15,9 @@ const YTLL_DEFAULTS = {
   hideTarget: false, // show the translation only while paused or pointed at
   font: "gothic", // a name from caption.js, or a font installed on this computer
   weight: 500,
-  size: 100, // percent
+  size: 100, // preserve the old scale while automatic sizing is selected
+  fontSize: 0, // 0 follows the player, otherwise CSS pixels
+  placement: "over",
   captionWidth: 96, // maximum width as a percentage of the player
   x: 50, // percent of the player's width, the middle of the subtitles
   bottom: 9, // percent of the player's height below the subtitles
@@ -37,12 +39,17 @@ function ytllSettings(saved = {}) {
   const { show, ...rest } = saved ?? {}
   const made = { ...YTLL_DEFAULTS, ...rest }
   made.count = [2, 3].includes(Number(made.count)) ? Number(made.count) : 1
+  if (!Number.isInteger(made.fontSize) || made.fontSize < 12 || made.fontSize > 96) made.fontSize = 0
   if (show && !("source" in rest)) {
     made.source = show !== "target"
     made.target = show !== "source"
   }
   if (typeof made.highlight === "boolean") made.highlight = made.highlight ? "fill" : "none"
   return made
+}
+
+function ytllFontSize(settings, height = 720) {
+  return settings.fontSize || Math.max(18, Math.round(((height || 720) * 0.042 * settings.size) / 100))
 }
 
 /** Change some settings and keep the others as they are now, wherever they were changed last. */
@@ -177,6 +184,8 @@ function ytllVisible(groups, ms, { count, linger, advance }, late = false, pageS
 /** Buttons on YouTube live in two shadow roots. Their labels stay available to keyboard and screen reader users. */
 function ytllIconButton(label, icon) {
   const paths = {
+    bookmark: "M6 4h12v17l-6-4-6 4z",
+    listen: "M3 14v-2a9 9 0 0 1 18 0v2M3 12h4v8H5a2 2 0 0 1-2-2zM21 12h-4v8h2a2 2 0 0 0 2-2z",
     list: "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11",
     close: "M6 6l12 12M6 18 18 6",
     collapse: "M20 3v18M14 6l-6 6 6 6",
@@ -223,6 +232,11 @@ function ytllClock(ms) {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${tail}` : tail
 }
 
+function ytllNeedsAudio(state) {
+  const source = state?.status?.source
+  return Boolean(state?.hasVideo && (state.live || !source || /^(asr|live)/.test(source)))
+}
+
 /** Ask the local server, through the service worker. Throws with a message for the viewer. */
 async function ytllApi(path, body) {
   const answer = await chrome.runtime.sendMessage({ to: "worker", type: "api", path, body })
@@ -252,6 +266,7 @@ if (typeof module !== "undefined") {
     ytllWidth,
     ytllVisible,
     ytllSettings,
+    ytllFontSize,
     YTLL_DEFAULTS,
   }
 }

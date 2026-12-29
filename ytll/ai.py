@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import allowance
+from . import allowance, models
 from .text import UNSPACED, Unit, base_lang
 
 ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Require opt-in.
@@ -19,9 +19,6 @@ ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Re
 # larger batches; Claude Code with a replaced system prompt spends under 1k.
 BATCH = {"local": 32, "muse": 60, "claude": 60, "codex": 160, "hermes": 80}
 TIMEOUT = 240
-# A better model reads the same request. The effort stays low: subtitles have to keep up with playback.
-CLAUDE = {"fast": ("haiku", None), "high": ("sonnet", "low"), "best": ("opus", "low")}
-EFFORT = {"fast": "low", "high": "medium", "best": "high"}  # Codex and Muse Code keep their own model
 COOL_DOWN = 10 * 60  # seconds a CLI is skipped after it failed (not logged in, limit reached, ...)
 
 SYSTEM = (
@@ -64,14 +61,20 @@ class MuseBusy(AIError):
         super().__init__(status["message"])
 
 
-def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[list[str], str | None]:
+def command(
+    provider: str, prompt: str, cwd: str, level: str = "fast", settings=None
+) -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input."""
-    model, effort = CLAUDE[level]
+    if provider not in models.OPTIONS:
+        raise AIError(f"unknown provider: {provider}")
+    model, effort = models.selection(provider, level, settings)
+    model_args = ["--model", model] if model else []
     if provider == "muse":
         # Large transcripts should never appear in the process listing.
         return [
             "muse",
             "exec",
+            *model_args,
             "--preset",
             "empty",
             "--contributor-mode",
@@ -85,8 +88,7 @@ def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[
             "--no-session-log",
             "--max-model-steps",
             "1",
-            "--reasoning-effort",
-            EFFORT[level],
+            *(("--reasoning-effort", effort) if effort else ()),
             "--prompt-file",
             str(Path(cwd) / "request.txt"),
         ], None
@@ -94,8 +96,7 @@ def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[
         return [
             "claude",
             "-p",
-            "--model",
-            model,
+            *model_args,
             *(("--effort", effort) if effort else ()),
             "--tools",
             "",
@@ -111,6 +112,7 @@ def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[
         return [
             "codex",
             "exec",
+            *model_args,
             "--ignore-user-config",
             "--no-read-memories",
             "--no-subagents",
@@ -120,24 +122,56 @@ def command(provider: str, prompt: str, cwd: str, level: str = "fast") -> tuple[
             "read-only",
             "--web-search",
             "disabled",
-            "-c",
-            f"model_reasoning_effort={EFFORT[level]}",
+            *(("-c", f"model_reasoning_effort={effort}") if effort else ()),
             "-o",
             f"{cwd}/answer.txt",
             "-",
         ], f"{SYSTEM}\n\n{prompt}"
     if provider == "hermes":
-        return ["hermes", "-z", f"{SYSTEM}\n\n{prompt}", "-t", "none"], None
+        # Hermes 1.1 treats "none" as a toolset name. The explicit empty list
+        # selects zero tools, including when MCP servers are configured.
+        return [
+            "hermes",
+            "-z",
+            f"{SYSTEM}\n\n{prompt}",
+            "-t",
+            "",
+            *model_args,
+            *(("--reasoning", effort) if effort else ()),
+        ], None
     raise AIError(f"unknown provider: {provider}")
 
 
-def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT) -> str:
+def failure_hint(provider: str, detail: str) -> str:
+    """Give the viewer a next step without passing through arbitrary CLI output."""
+    message = detail.casefold()
+    if "invalid_params" in message or "起動設定" in message:
+        return "起動設定が無効です。モデルと CLI のバージョンを確認してください。"
+    if any(
+        key in message
+        for key in ("401", "invalid credential", "authentication", "unauthorized", "login", "log in", "認証")
+    ):
+        command = {
+            "hermes": "hermes model",
+            "codex": "codex login",
+            "claude": "claude auth login",
+            "muse": "muse login",
+        }[provider]
+        return f"認証に失敗しました。端末で {command} を実行し、接続先の認証を確認してください。"
+    if any(key in message for key in ("quota", "limit", "429", "利用枠", "上限")):
+        return "利用枠を確認して、時間をおいて試してください。"
+    if "秒以内" in message:
+        return "応答がタイムアウトしました。時間をおいて試してください。"
+    return "翻訳結果を取得できません。接続先とモデルを確認してください。"
+
+
+def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT, *, settings=None) -> str:
     if provider == "muse":
         status = allowance.check()
         if status["busy"]:
             raise MuseBusy(status)
     with tempfile.TemporaryDirectory(prefix="ytll-ai-") as cwd:
-        args, stdin = command(provider, prompt, cwd, level)
+        args, stdin = command(provider, prompt, cwd, level, settings)
         if provider == "muse":
             (Path(cwd) / "request.txt").write_text(SYSTEM + "\n\n" + prompt, encoding="utf-8")
         try:
@@ -163,10 +197,8 @@ def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIME
             except OSError:
                 pass
     if done.returncode != 0:
-        detail = (done.stderr.strip() or done.stdout.strip())[-300:]
-        if provider == "muse":
-            detail = "muse login でログインし、muse usage で利用状況を確認してください"
-        raise AIError(f"{provider} が失敗しました: {detail}")
+        detail = (done.stderr + "\n" + done.stdout)[-8000:]
+        raise AIError(f"{provider}　{failure_hint(provider, detail)}")
     return answer
 
 
@@ -188,10 +220,23 @@ class AI:
     """Picks a CLI, and moves on to the next one when it fails."""
 
     def __init__(self, runner=None) -> None:
-        self._run = (lambda provider, prompt, _level: runner(provider, prompt)) if runner else run_cli
+        self._run = (lambda provider, prompt, _level, **_: runner(provider, prompt)) if runner else run_cli
         self._rest_until: dict[str, float] = {}
+        self._issues: dict[str, str] = {}
         self._busy = None
         self._lock = threading.Lock()
+
+    def issue(self, name: str) -> str:
+        with self._lock:
+            return self._issues.get(name, "") if self._rest_until.get(name, 0) > time.monotonic() else ""
+
+    def available_again(self, provider: str) -> None:
+        """A successful manual test supersedes an earlier failed login."""
+        with self._lock:
+            self._rest_until.pop(provider, None)
+            self._issues.pop(provider, None)
+            if provider == "muse":
+                self._busy = None
 
     def candidates(self, choice: str) -> list[str]:
         if choice == "local":
@@ -203,7 +248,7 @@ class AI:
         with self._lock:
             return [name for name in installed if self._rest_until.get(name, 0) < time.monotonic()]
 
-    def ask(self, choice: str, prompt_for, check, level: str = "fast"):
+    def ask(self, choice: str, prompt_for, check, level: str = "fast", *, settings=None):
         """prompt_for(provider) -> prompt; check(dict) -> result, raising AIError if unusable."""
         if choice == "local":
             raise AIError("端末内翻訳では AI エージェントを呼び出しません")
@@ -213,15 +258,17 @@ class AI:
         for provider in self.candidates(choice):
             prompt = prompt_for(provider)
             try:
-                answer = self._run(provider, prompt, level)
+                answer = self._run(provider, prompt, level, settings=settings)
             except MuseBusy as error:
                 with self._lock:
                     self._busy = error.status
+                    self._issues[provider] = error.status["message"]
                     self._rest_until[provider] = time.monotonic() + max(0, self._busy["until"] - time.time())
                 raise
             except AIError as error:
                 problems.append(str(error))
                 with self._lock:
+                    self._issues[provider] = failure_hint(provider, str(error))
                     self._rest_until[provider] = time.monotonic() + COOL_DOWN
                 continue
             try:

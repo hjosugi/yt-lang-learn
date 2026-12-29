@@ -27,9 +27,20 @@ export async function showPhrases() {
     timer,
     offset = 0,
     size = 20
-  const deliver = action("表示中のフレーズを Hermes に送る", async () => {
-    const { sent } = await api("/api/hermes/send", { ids: shown })
-    say(`${sent}件を Hermes から送りました。`)
+  const deliver = action("チャットに送る", async () => {
+    const ids = shown.map((item) => item.id)
+    const preview = await api("/api/hermes/preview", { ids })
+    if (preview.count !== ids.length) throw new Error("フレーズが変更されました。ページを更新してください。")
+    const { hermes_to, hermes_host } = preview
+    const close = modal("Hermes で送信", [
+      el("p", {}, `${hermes_host || "このPC"} から ${hermes_to} に、表示中の ${ids.length} 件を送ります。`),
+      !hermes_to.includes(":") ? el("p.note", {}, "Hermes で設定した既定のチャットに届きます。送り先は端末で hermes send --list を実行して確認できます。") : null,
+      el("details", {open:true}, el("summary", {}, "送信内容を確認"), el("p.send-preview", {}, preview.message)),
+    ], action(`${ids.length}件を送る`, async () => {
+      const { sent } = await api("/api/hermes/send", { ids, ...preview })
+      close()
+      say(`${hermes_to} に ${sent} 件送りました。`)
+    }, true))
   })
   let shown = []
   deliver.hidden = true
@@ -194,7 +205,8 @@ export async function showPhrases() {
     if (seq !== ticket || signal.aborted) return
     closePlayer()
     const { items, counts, scope, now } = data
-    shown = items.map((item) => item.id)
+    shown = items
+    deliver.textContent = shown.length ? "表示中の" + shown.length + "件をチャットに送る" : "チャットに送る"
     deliver.disabled = !shown.length
     deliver.setAttribute("aria-disabled", String(!shown.length))
     offset = data.offset

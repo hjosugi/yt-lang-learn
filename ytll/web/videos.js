@@ -48,7 +48,7 @@ const FILTERS = [
   ["all", "すべて"],
   ["halfway", "途中まで"],
   ["missed", "聞き逃しあり"],
-  ["watched", "視聴済み"],
+  ["watched", "再生したことがある"],
   ["new", "未視聴"],
   ["saved", "保存済み"],
 ]
@@ -96,7 +96,7 @@ export async function showHistory() {
   function draw({ items, summary, total }) {
     const all = [
       "動画 " + quantity(summary.videos) + "本",
-      "視聴済み " + quantity(summary.watched) + "本",
+      "再生した動画 " + quantity(summary.watched) + "本",
       "視聴時間 " + clock(summary.spent),
       "聞き逃し " + quantity(summary.pending) + "件",
       "学習中 " + quantity(summary.learning) + "件",
@@ -287,7 +287,7 @@ function videoRow(video, removed, grouped) {
 
 // ---- one video ----------------------------------------------------------------------------------
 
-export function videoMenu(video, removed, small = false) {
+export function videoMenu(video, removed, small = false, hasCaptions = Boolean(video.units)) {
   const item = (label, work) =>
     el(
       "li",
@@ -313,14 +313,14 @@ export function videoMenu(video, removed, small = false) {
     el(
       "ul.dropdown-menu",
       {},
-      item("字幕をファイルに保存…", () => saveSubtitles(video)),
+      hasCaptions ? item("字幕をファイルに保存…", () => saveSubtitles(video)) : null,
       item("字幕付きの動画を作る…", () => makeVideo(video)),
       rule(),
       item("最後まで字幕と訳を作る", async () => {
         await api(`/api/videos/${video.id}/complete`, {})
         say("続きの字幕と訳を作っています。終わるまでサーバーを動かしておいてください。")
       }),
-      item("全文からフレーズを選ぶ", async () => {
+      hasCaptions ? item("全文からフレーズを選ぶ", async () => {
         say("全文からフレーズを選んでいます。終わるとここに表示します。", false, true)
         const { added } = await api(`/api/videos/${video.id}/phrases`, {})
         say(
@@ -328,7 +328,7 @@ export function videoMenu(video, removed, small = false) {
             ? `候補を ${added} 件追加しました。「フレーズ」で学習するものを選んでください。`
             : "新しい候補はありませんでした。",
         )
-      }),
+      }) : null,
       item("YouTube の字幕を取り直す", async () => {
         await api(`/api/videos/${video.id}/refresh`, {})
         say("新しい字幕が取れたら差し替えます。今の字幕はそれまで残します。")
@@ -543,6 +543,7 @@ function addVideos(refresh) {
       ],
       "one",
       (key) => {
+        say("")
         one.hidden = key !== "one"
         many.hidden = key !== "many"
       },

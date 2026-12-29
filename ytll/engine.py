@@ -125,6 +125,33 @@ class Engine:
     def asr_failed(self, video_id, slot):
         return self._tries.get((video_id, "asr", slot), 0) >= MAX_TRIES
 
+    def cancel_full(self, video_id: str) -> None:
+        with self._lock:
+            view = self.views.get(video_id)
+            if not view or not view.everything:
+                raise ValueError("全編の作成はすでに終了しました。")
+            view.everything = False
+        self.wake()
+
+    def cancel_backfill(self, video_id: str) -> None:
+        """Stop scheduling further pieces. Playback and already saved captions stay intact."""
+        with self._lock:
+            view = self.views.get(video_id)
+            if view:
+                view.local_text = view.local_audio = False
+                if not view.everything and (not view.seen or time.monotonic() - view.seen >= WATCHING):
+                    del self.views[video_id]
+        self.wake()
+
+    def translator_ready(self, provider):
+        """A manual test may have fixed an earlier auth failure mid-video."""
+        self.ai.available_again(provider)
+        with self._lock:
+            self._tries = {k: v for k, v in self._tries.items() if k[1] == "asr"}
+            for status in self.status.values():
+                status.pop("ai", None)
+        self.wake()
+
     def retry(self, video_id):
         with self._lock:
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
@@ -380,7 +407,7 @@ class Engine:
         settings = self.store.settings()
         video = self.store.touch_video(video_id)
         if video["source"] and not video["source"].startswith(("asr", "live")):
-            self._say(video_id, "asr", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
+            self._say(video_id, "capture", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
             return
         model = settings["asr_model"]
         if model == "auto":
@@ -394,7 +421,7 @@ class Engine:
             if current["source"] and not current["source"].startswith(("asr", "live")):
                 return
             if not words:
-                self._say(video_id, "asr", "音声は届いています。聞き取れる話し声を待っています。")
+                self._say(video_id, "capture", "音声は届いています。聞き取れる話し声を待っています。")
                 return
             known = self._recognised_language(current, lang, sure, words)
             self._fill_gaps(video_id, shifted, lang)
@@ -403,7 +430,7 @@ class Engine:
                 self.store.set_video(video_id, source="live")
             self._say(
                 video_id,
-                "asr",
+                "capture",
                 "再生中の音声から字幕を作っています"
                 if known
                 else "原文を表示中です。翻訳する言語を判定しています。",
@@ -814,6 +841,7 @@ class Engine:
                 ),
                 lambda value: ai_module.read_cues(value, batch),
                 level,
+                settings=settings,
             )
         except ai_module.MuseBusy as error:
             self._say(video_id, "ai", str(error))
@@ -970,6 +998,7 @@ class Engine:
             settings["ai"],
             lambda _p: ai_module.phrase_prompt(part, video["lang"], explain, settings["level"], count, known),
             lambda value: ai_module.read_phrases(value, part),
+            settings=settings,
         )
         seen = {phrase.casefold() for phrase in known}
         for item in found:

@@ -2,9 +2,9 @@
 const $ = (id) => document.getElementById(id)
 const PAGE = "http://127.0.0.1:4820/#"
 const form = $("form")
-const UNITS = { linger: "秒", size: "%", captionWidth: "%", listWidth: "px", bottom: "%", x: "%", boxOpacity: "%" }
+const UNITS = { linger: "秒", captionWidth: "%", listWidth: "px", bottom: "%", x: "%", boxOpacity: "%" }
 const LOOK = [
-  ...["font", "weight", "size", "captionWidth", "sourceColor", "targetColor", "boxColor", "boxOpacity"],
+  ...["font", "weight", "size", "fontSize", "placement", "captionWidth", "sourceColor", "targetColor", "boxColor", "boxOpacity"],
   ...["highlight", "highlightColor", "bottom", "x"],
 ]
 // Shown until the video has subtitles of its own.
@@ -24,8 +24,8 @@ let settings = ytllSettings()
 let server = null
 let tab = null
 let state = null
-let sample = null
-let capturing = false
+let sample = []
+let sampleId = null
 
 function say(text, alert = false) {
   if ($("status").textContent !== text) $("status").textContent = text
@@ -45,13 +45,29 @@ frame.append(captions)
 stage.append(css, frame)
 
 function preview() {
-  const cue = sample ?? SAMPLE
   const names = { 1: "話者 1", ...state?.status?.speakers }
   YtllCaption.dress(captions, settings)
-  captions.style.fontSize = `${settings.size / 100}rem`
-  const { node, clock } = YtllCaption.build({ ...cue, turn: true }, settings, { names })
-  clock?.(cue.words[Math.floor(cue.words.length / 2)][0])
-  captions.replaceChildren(node)
+  const px = ytllFontSize(settings, state?.playerHeight)
+  captions.style.fontSize = px + "px"
+  const fixed = settings.placement === "below"
+  $("preview").style.backgroundColor = fixed ? settings.boxColor : ""
+  $("preview").style.backgroundImage = !fixed && state?.videoId
+    ? `url("https://i.ytimg.com/vi/${state.videoId}/mqdefault.jpg")` : ""
+  const examples = sample.length ? sample : [
+    SAMPLE, { text: "Wait, what happened?", tr: "待って、どうしたの？" },
+    { text: "My screen froze.", tr: "画面が固まった。", turn: true, speaker: 1 },
+  ]
+  const items = examples.slice(0, settings.count)
+  const current = settings.advance === "line" ? items.length - 1 : 0
+  captions.replaceChildren(...items.map((cue, i) => {
+    const { node, clock } = YtllCaption.build(cue, settings, { names, past: i < current })
+    if (i === current) {
+      clock?.(cue.words[Math.floor(cue.words.length / 2)][0])
+      if (settings.count > 1 && settings.advance === "page") node.setAttribute("aria-current", "true")
+    }
+    return node
+  }))
+  $("preview-note").textContent = `${sample.length ? "動画の字幕" : "見本"}　${px}px　${fixed ? "動画の下に固定" : "動画に重ねる"}`
   const pairs = [
     ["原文", settings.source && settings.sourceColor],
     ["訳", settings.target && settings.targetColor],
@@ -73,6 +89,7 @@ function show() {
     else if (field.type === "radio") field.checked = field.value === String(value)
     else field.value = value
   }
+  form.elements.on.checked = settings.on && !settings.folded
   // One of the two lines always stays.
   form.elements.source.disabled = settings.source && !settings.target
   form.elements.target.disabled = settings.target && !settings.source
@@ -83,9 +100,13 @@ function show() {
   for (const [name, unit] of Object.entries(UNITS)) {
     form.elements[`${name}-value`].value = `${settings[name]}${unit}`
   }
-  for (const button of document.querySelectorAll("[data-list]")) {
-    button.setAttribute("aria-pressed", String(settings.list === button.dataset.list))
-  }
+  $("offset").hidden = settings.placement === "below"
+  form.elements.boxOpacity.closest("label").hidden = settings.placement === "below"
+  $("auto-size").checked = !settings.fontSize
+  $("pixels").value = ytllFontSize(settings, state?.playerHeight)
+  form.elements.hideTarget.closest("label").hidden = !(settings.source && settings.target)
+  form.elements.order[0].closest("fieldset").hidden = !(settings.source && settings.target)
+  form.elements.highlightColor.closest(".colors").hidden = settings.highlight === "none"
   preview()
 }
 
@@ -102,6 +123,11 @@ form.addEventListener("input", (event) => {
   if (typeof YTLL_DEFAULTS[field.name] === "number") value = Number(value)
   change({ [field.name]: value, ...(field.name === "on" ? { folded: false } : {}) })
 })
+$("pixels").onchange = () => {
+  if ($("pixels").reportValidity()) change({ fontSize: $("pixels").valueAsNumber })
+  else show()
+}
+$("auto-size").onchange = () => change({ fontSize: $("auto-size").checked ? 0 : $("pixels").valueAsNumber, size: 100 })
 form.addEventListener("submit", (event) => event.preventDefault())
 $("reset-look").addEventListener("click", () => {
   change(Object.fromEntries(LOOK.map((name) => [name, YTLL_DEFAULTS[name]])))
@@ -121,7 +147,7 @@ const PROVIDERS = { claude: "Claude Code", codex: "Codex", muse: "Muse Code", he
 function language() {
   const code = state?.status?.lang?.split("-")[0]
   if (code) return [code, new Intl.DisplayNames("ja", { type: "language" }).of(code) + "の動画"]
-  return ["und", "言語が分からない動画"]
+  return ["", ""]
 }
 
 function showServer() {
@@ -131,31 +157,28 @@ function showServer() {
   if (settings.theme !== server.theme) change({ theme: server.theme })
   form.elements.theme.value = server.theme
   form.elements.speakers.checked = server.speakers === "on"
-  const agent = !["local", "off"].includes(server.ai)
-  form.elements.translator.value = agent ? server.ai_quality : server.ai
-  const by = agent && server.ai !== "auto" ? PROVIDERS[server.ai] : "Claude Code か Codex"
-  $("translator-note").textContent =
-    `「高い」と「最高」は、字幕を外部に送り、${by} の利用枠を使います。` +
-    (agent && server.ai_quality === "fast" ? "今は設定ページで「軽い」を選んでいます。" : "")
+  const model = server[server.ai + "_model"]
+  $("translator-note").textContent = {
+    local: state?.status?.lang && (language()[0] !== "en" || state.status.target !== "ja")
+      ? "この動画では端末内翻訳が使えません。" : "端末内翻訳（英語から日本語）",
+    off: "訳さない", auto: "自動切り替え（Claude Code が使えない場合に Codex）",
+  }[server.ai] ?? [PROVIDERS[server.ai], model].filter(Boolean).join("　")
   const [code, name] = language()
-  $("keep-history").hidden = !state?.videoId
+  $("keep-history").hidden = !state?.videoId || !code || code === "und"
   $("keep-history").querySelector("span").textContent = name + "を視聴履歴に残す"
-  form.elements.keep.checked = !server.history_skip.split(",").includes(code)
+  const rules = server.history_skip.split(",")
+  form.elements.keep.checked = rules.includes("*") === rules.includes(code)
 }
 
 form.addEventListener("change", async (event) => {
   const { name, value, checked, dataset } = event.target
   if (!("server" in dataset)) return
   const skipped = new Set(server.history_skip.split(",").filter(Boolean))
-  if (name === "keep") skipped[checked ? "delete" : "add"](language()[0])
+  if (name === "keep") skipped[checked === skipped.has("*") ? "add" : "delete"](language()[0])
   const values = {
     theme: () => ({ theme: value }),
     speakers: () => ({ speakers: checked ? "on" : "off" }),
     keep: () => ({ history_skip: [...skipped].join(",") }),
-    translator: () => {
-      if (value === "local" || value === "off") return { ai: value }
-      return { ai: ["local", "off"].includes(server.ai) ? "auto" : server.ai, ai_quality: value }
-    },
   }[name]()
   try {
     server = await ytllApi("/api/settings", values)
@@ -171,11 +194,18 @@ form.addEventListener("change", async (event) => {
 async function refresh() {
   state = tab
     ? await chrome.tabs
-        .sendMessage(tab.id, { to: "content", type: "state", panel: !sample })
+        .sendMessage(tab.id, { to: "content", type: "state", panel: !sample.length })
         .catch(() => null)
     : null
   $("controls").hidden = !state?.videoId
-  $("locations").disabled = !state?.hasVideo
+  $("audio-hint").hidden = !ytllNeedsAudio(state)
+  $("return").hidden = !state?.hasVideo
+  if (sampleId !== state?.videoId) {
+    sampleId = state?.videoId
+    sample = []
+    show()
+    showServer()
+  }
   if (!state?.videoId) {
     $("title").textContent = "YouTube の動画を開いてください"
     if (state === null && tab?.url?.startsWith("https://www.youtube.com/")) {
@@ -184,26 +214,19 @@ async function refresh() {
     return
   }
   $("title").textContent = state.title
-  $("preview").style.backgroundImage = `url("https://i.ytimg.com/vi/${state.videoId}/mqdefault.jpg")`
-  if (state.cues) {
+  if (state.cues?.length) {
     const groups = ytllGroup(state.cues, settings.length)
-    const now = groups[Math.max(0, ytllIndexAt(groups, state.ms))]
-    if (now?.tr) {
-      sample = now
-      preview()
-    }
+    const now = Math.max(0, ytllIndexAt(groups, state.ms))
+    sample = groups.slice(Math.min(now, Math.max(0, groups.length - 3)), now + 3)
+    show()
+    showServer()
   }
-  const answer = await chrome.runtime.sendMessage({ to: "worker", type: "capture-state", tabId: tab.id })
-  capturing = Boolean(answer?.value)
-  $("capture").textContent = capturing ? "音声の取り込みを止める" : "再生中の音声から字幕を作る"
   $("complete").disabled = state.live || state.offline
-  $("capture").disabled = state.offline && !capturing
-  if (state.offline) {
-    return say("サーバーにつながりません。視聴の記録はこのPCに一時保存しています。ytll serve を実行してください。", true)
-  }
-  const messages = Object.values(state.status.messages ?? {})
-  if (capturing && answer?.status) messages.unshift(answer.status)
-  say(messages.filter(Boolean).join("　"))
+}
+
+$("return").onclick = async (event) => {
+  event.preventDefault()
+  await chrome.tabs.update(tab.id, { active: true })
 }
 
 $("complete").addEventListener("click", async () => {
@@ -215,49 +238,6 @@ $("complete").addEventListener("click", async () => {
   }
 })
 
-$("capture").addEventListener("click", async () => {
-  try {
-    let answer
-    if (capturing) {
-      answer = await chrome.runtime.sendMessage({ to: "worker", type: "capture-stop" })
-    } else {
-      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id })
-      answer = await chrome.runtime.sendMessage({
-        to: "worker",
-        type: "capture-start",
-        streamId,
-        tabId: tab.id,
-        videoId: state.videoId,
-      })
-    }
-    if (answer?.error) return say(answer.error, true)
-    await refresh()
-  } catch (error) {
-    say(error.message, true)
-  }
-})
-
-// ---- opening other places --------------------------------------------------------------------------
-
-for (const button of document.querySelectorAll("[data-list]")) {
-  button.addEventListener("click", () => {
-    const list = settings.list === button.dataset.list ? "none" : button.dataset.list
-    if (list !== "none") chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
-    change({ list, listFolded: false })
-  })
-}
-// Must be called directly from the click, or the browser refuses to open the panel.
-$("open-side").addEventListener("click", () => {
-  chrome.sidePanel.open({ tabId: tab.id }).then(
-    () => change({ list: "none" }).then(() => window.close()),
-    (error) => say(error.message, true),
-  )
-})
-$("open-tab").addEventListener("click", async () => {
-  chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
-  await change({ list: "none" })
-  chrome.tabs.create({ url: `panel.html?tab=${tab.id}` })
-})
 for (const name of ["history", "review", "phrases", "practice", "read"]) {
   $(name).addEventListener("click", () => {
     const page = {
@@ -277,7 +257,7 @@ function openTab(chosen) {
     each.tabIndex = on ? 0 : -1
     $(each.getAttribute("aria-controls")).hidden = !on
   }
-  $("preview").hidden = !["tab-lines", "tab-look"].includes(chosen.id)
+  $("example").hidden = !["tab-lines", "tab-look"].includes(chosen.id)
   localStorage.setItem("ytll-popup", chosen.id)
 }
 
@@ -293,12 +273,14 @@ for (const [index, each] of tabs.entries()) {
 }
 
 ;(async () => {
-  openTab($(localStorage.getItem("ytll-popup")) ?? tabs[0])
+  const preferred = $("tab-" + location.hash.slice(1)) ?? $(localStorage.getItem("ytll-popup"))
+  openTab(tabs.includes(preferred) ? preferred : $("tab-look"))
   chrome.runtime.sendMessage({ to: "worker", type: "sync" }).catch(() => {})
   settings = ytllSettings((await chrome.storage.local.get("settings")).settings)
   show()
   chrome.fontSettings?.getFontList(listFonts)
-  ;[tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  const origin = Number(new URLSearchParams(location.search).get("tab"))
+  tab = origin ? await chrome.tabs.get(origin).catch(() => null) : (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
   await refresh()
   try {
     server = (await ytllApi("/api/ping")).settings
@@ -306,5 +288,19 @@ for (const [index, each] of tabs.entries()) {
     say(error.message, true)
   }
   showServer()
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.settings) {
+      settings = ytllSettings(changes.settings.newValue)
+      show()
+    }
+  })
+  window.addEventListener("focus", async () => {
+    try {
+      server = (await ytllApi("/api/ping")).settings
+      showServer()
+    } catch (error) {
+      say(error.message, true)
+    }
+  })
   setInterval(refresh, 2000)
 })()

@@ -36,7 +36,7 @@ li[aria-current] .when::before { content: "▶ " / "再生中 "; }
 .timed-word { cursor: pointer; }
 .timed-word:hover { text-decoration: underline; text-underline-offset: .14em; }
 .speaking, .speaking mark { background: var(--red); color: #fff; border-radius: .15em; }
-#pager { justify-content: center; padding: var(--space-3); }
+#pager, #phrase-pager { justify-content: center; padding: var(--space-3); }
 #phrase-note { padding: var(--space-3); }
 #phrase-note:empty { display: none; }
 /* Measured in the size of the text, so large type changes the layout as a narrow panel does. */

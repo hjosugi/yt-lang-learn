@@ -408,13 +408,18 @@ export async function showReview() {
           "h2",
           {},
           data.done >= data.limit
-            ? "今日の復習は完了です"
+            ? "今日の聞き取りは完了です"
             : data.pending
               ? "次の問題は字幕待ちです"
               : "練習できる場面がありません",
         ),
         el("a.btn.btn-outline-secondary", { href: "#history" }, "履歴から動画を選ぶ"),
       )
+      if (data.latest_miss) {
+        const { video_id, title, pos } = data.latest_miss
+        group.insertBefore(el("a", { href: "#practice/" + video_id + "/" + pos },
+          "最後に残した場面を聞き直す　", clock(pos), "　", title), group.lastElementChild)
+      }
       if (data.done >= data.limit) group.append(el("p.note", {}, "次の更新は午前4時です。"))
     }
     if (data.pending) {
@@ -498,6 +503,7 @@ export async function practice(id, mode = "practice", at = null) {
             location.hash = "history"
           },
           true,
+          data.has_captions,
         ),
       ),
     ),
@@ -522,6 +528,25 @@ export async function practice(id, mode = "practice", at = null) {
   const area = el("div.video-detail.stack", {}, about, heading, place)
   area.dataset.view = mode
   main.replaceChildren(area)
+  if (mode !== "visits" && !data.has_captions && !cards.length) {
+    const { state, message } = data.caption_job ?? {}
+    const active = state === "waiting" || state === "running"
+    const label = {
+      failed: "字幕を取得できませんでした。", cancelled: "字幕の取得をキャンセルしました。",
+      waiting: "字幕の取得待ちです。", running: "字幕を取得しています。",
+    }[state] || "この動画にはまだ字幕がありません。"
+    place.append(el("p", {}, label, message ? "　" + message : ""))
+    if (active) {
+      place.append(el("a", { href: "#exports" }, "作成状況を開く"))
+      waitForCaptions(id, mode, at, place)
+    } else {
+      place.append(action(state === "failed" ? "もう一度試す" : "字幕を取得する", async () => {
+        await api("/api/videos/" + id + "/retry", {})
+        if (place.isConnected) await practice(id, mode, at)
+      }, true))
+    }
+    return
+  }
   if (mode === "read") {
     await reader(place, video, offline, at)
     return
@@ -589,36 +614,24 @@ export async function practice(id, mode = "practice", at = null) {
     )
     place.replaceChildren(el("div.learn", {}, study, side))
   }
-  if (cards.length) draw(0)
-  else if (!data.has_captions)
-    place.append(
-      el("p", {}, "字幕は準備中です。"),
-      action(
-        "字幕を準備する",
-        async () => {
-          await api("/api/videos/" + id + "/complete", {})
-          say("字幕を準備中です。")
-          waitForCaptions(id)
-        },
-        true,
-      ),
-    )
+  if (cards.length) draw(Math.max(0, cards.findIndex((card) => card.at === at)))
   else place.append(el("a", { href: "#read/" + id }, "字幕から場面を選ぶ"))
 }
 
-async function waitForCaptions(id) {
-  for (let i = 0; i < 60 && location.hash === "#practice/" + id; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2500))
+async function waitForCaptions(id, mode, at, place) {
+  while (place.isConnected) {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    if (!place.isConnected) return
     try {
-      const state = await api(`/api/videos/${id}?near=0`)
-      if (location.hash !== "#practice/" + id) return
-      if (state.total || state.cues.length) {
-        say("")
-        return practice(id)
-      }
-      say(Object.values(state.status).join(" / ") || "字幕を用意しています。", false, true)
+      const data = await api("/api/videos/" + id + "/practice?view=read")
+      if (!place.isConnected) return
+      if (data.has_captions || !["waiting", "running"].includes(data.caption_job?.state))
+        return practice(id, mode, at)
+      const text = data.caption_job.state === "running" ? "字幕を取得しています。" : "字幕の取得待ちです。"
+      place.querySelector("p").textContent = text + "　" + data.caption_job.message
     } catch (error) {
-      return say(error.message, true)
+      if (place.isConnected) say(error.message, true)
+      return
     }
   }
 }

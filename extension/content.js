@@ -71,7 +71,15 @@
     ${YtllCaption.CSS}
     .stack { position: absolute; left: 0; visibility: hidden; }
     .stack.placed { visibility: visible; }
-    .cue[aria-current] { outline: .08em solid var(--source); outline-offset: -.08em; }
+    .band { position: absolute; inset: auto 0 0; background: var(--box-solid); }
+    .fixed .stack { inset: 0; margin: auto; align-content: safe center; overflow-y: auto; pointer-events: auto; }
+    .fixed .tools { position: absolute; right: 0; bottom: var(--band-room); z-index: 1; margin: 0; padding: 0; }
+    .fixed .stack:hover ~ .tools, .fixed .tools:hover { opacity: 1; }
+    .fixed .move, .fixed .fold { display: none; }
+    .fixed .stack { width: 100%; }
+    .fixed .cue { background: transparent; text-shadow: none; }
+    .fixed .cue.past { opacity: 1; }
+    .stack .cue.pointed { outline: .1em dashed var(--target); outline-offset: -.1em; }
     .tools { display: flex; gap: 4px; margin-bottom: -.3em; padding-bottom: .3em; pointer-events: auto; opacity: 0; }
     .stack:hover .tools, .tools:focus-within, .stack.moving .tools { opacity: 1; }
     .tool { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid #8c8c8c;
@@ -149,7 +157,23 @@
     move.className = "tool move"
     const fold = ytllIconButton("字幕をたたむ", "fold")
     fold.className = "tool fold"
-    tools.append(move, fold)
+    const bookmark = ytllIconButton("フレーズに保存（Alt + Shift + P）", "bookmark")
+    const listen = ytllIconButton("今日の聞き取りに残す（Alt + M）", "listen")
+    bookmark.className = "tool bookmark"
+    listen.className = "tool listen"
+    bookmark.addEventListener("mousedown", (event) => event.preventDefault())
+    // Keep the line the viewer pointed at while the clock advances under the buttons.
+    const target = () => ui.pointed ?? ui.currentCue
+    bookmark.addEventListener("click", () => savePhrase(target()))
+    listen.addEventListener("click", () => markMiss(target()))
+    frame.addEventListener("pointerleave", () => {
+      stack.querySelector(".pointed")?.classList.remove("pointed")
+      if (ui?.stack === stack) ui.pointed = null
+    })
+    tools.addEventListener("pointerenter", () => {
+      ui.pointed ??= ui.currentCue
+    })
+    tools.append(bookmark, listen, move, fold)
     const unfold = ytllIconButton("字幕を開く", "subtitles")
     unfold.className = "tool unfold"
     movable(move)
@@ -159,7 +183,10 @@
     message.className = "notice"
     message.setAttribute("role", "status")
     message.hidden = true
-    frame.append(stack, unfold, message)
+    const band = document.createElement("div")
+    band.className = "band"
+    band.hidden = true
+    frame.append(band, stack, unfold, message)
     shadow.append(style, frame)
     // Selecting text in a subtitle must not pause the video or trigger YouTube's shortcuts.
     for (const type of ["click", "dblclick", "mousedown", "pointerdown", "keydown"]) {
@@ -171,13 +198,56 @@
       seek(Number(word.dataset.start) - 80, true)
     })
     host.append(root)
-    ui = { root, frame, stack, tools, unfold, message }
+    ui = { root, frame, stack, tools, unfold, message, band }
     shown = ""
     return true
   }
 
   const nativeCaptions = document.createElement("style")
   nativeCaptions.textContent = "#movie_player .ytp-caption-window-container { display: none !important; }"
+
+  // Reserve a strip inside the player, including in fullscreen. YouTube owns
+  // the video's inline styles, so removing our rule restores its latest layout.
+  const fitVideo = document.createElement("style")
+  let fitted = null
+  function clearBand() {
+    fitted?.removeAttribute("data-ytll-fit")
+    fitted = null
+    fitVideo.remove()
+  }
+
+  function reserveBand(height, room, size) {
+    const fixed = room > 0
+    ui.frame.classList.toggle("fixed", fixed)
+    if (fixed) {
+      ui.frame.style.setProperty("--band-room", room + "px")
+      if (ui.tools.parentNode !== ui.frame) ui.frame.append(ui.tools)
+    } else if (ui.tools.parentNode !== ui.stack) ui.stack.prepend(ui.tools)
+    ui.band.hidden = !fixed
+    if (!fixed) {
+      clearBand()
+      ui.stack.style.top = ""
+      return
+    }
+    if (video !== fitted) {
+      clearBand()
+      fitted = video
+      fitted.setAttribute("data-ytll-fit", "")
+    }
+    const top = height - room
+    const rule = `video[data-ytll-fit] { width: 100% !important; height: ${top}px !important;
+      left: 0 !important; top: 0 !important; object-fit: contain !important; background: black !important; }`
+    if (fitVideo.textContent !== rule) fitVideo.textContent = rule
+    if (!fitVideo.isConnected) document.head.append(fitVideo)
+    ui.band.style.height = size + "px"
+    ui.band.style.bottom = room - size + "px"
+    ui.band.style.setProperty("--box-solid", settings.boxColor)
+    ui.stack.style.top = top + "px"
+    ui.stack.style.bottom = room - size + "px"
+    ui.stack.style.left = "0"
+    ui.stack.style.maxHeight = size + "px"
+    ui.stack.style.overflowY = "auto"
+  }
 
   /** Room that YouTube's own controls take at the lower edge while they are shown. */
   function controls(host) {
@@ -197,6 +267,7 @@
     const found = able ? ytllVisible(groups, video.currentTime * 1000, settings, late, pageStart) : []
     if (paged && found.length) pageStart = found[0].start
     const active = settings.folded ? [] : found
+    ui.currentCue = active.length ? active[Math.max(0, ytllIndexAt(active, video.currentTime * 1000))] : null
     // Comments that other extensions send across the video stay under the subtitles. YouTube's own
     // menu stays above them.
     const menu = host.querySelector(".ytp-settings-menu")
@@ -210,9 +281,11 @@
     if (!covered && nativeCaptions.isConnected) nativeCaptions.remove()
     const height = ui.root.clientHeight || 360
     const width = ui.root.clientWidth || 640
-    const floor = controls(host)
+    const fixed = settings.on && settings.placement === "below" && !settings.folded && !inAd()
+    const floor = fixed ? Math.max(48, host.querySelector(".ytp-chrome-bottom")?.offsetHeight || 0) : controls(host)
+    const fontSize = ytllFontSize(settings, height)
     // Grouping and settings invalidate 'shown'. A time tick only moves the active word.
-    const key = [active.at(-1)?.start, active.length, height, width, floor].join("|")
+    const key = [active.at(-1)?.start, active.length, height, width, floor, fixed, fitted === video].join("|")
     ui.stack.classList.toggle("paused", Boolean(video?.paused))
     if (key === shown) {
       if (video) wordClock?.(video.currentTime * 1000)
@@ -220,22 +293,35 @@
     }
     wordClock = null
     shown = key
+    const lines = Number(settings.source) + Number(settings.target)
+    const perCue = lines * 1.4 + (settings.speaker ? 1.1 : 0) + 0.8
+    const bandSize = Math.min(Math.floor(height * 0.5), Math.ceil(fontSize * settings.count * perCue) + 12)
+    reserveBand(height, fixed ? Math.min(height * 0.75, bandSize + floor + 8) : 0, bandSize)
     ui.unfold.style.left = `${Math.min(88, Math.max(12, settings.x))}%`
     ui.unfold.style.bottom = `${Math.max((height * settings.bottom) / 100, floor + 8)}px`
     ui.stack.classList.toggle("placed", active.length > 0)
+    ui.tools.hidden = !active.length
     if (!active.length) {
-      ui.stack.replaceChildren(ui.tools)
+      ui.pointed = null
+      ui.stack.replaceChildren(...(fixed ? [] : [ui.tools]))
       return
     }
     YtllCaption.dress(ui.stack, settings)
-    ui.stack.style.maxHeight = ""
-    ui.stack.style.overflowY = ""
-    ui.stack.style.fontSize = `${Math.max(13, (height * 0.042 * settings.size) / 100).toFixed(1)}px`
+    if (!fixed) {
+      ui.stack.style.maxHeight = ""
+      ui.stack.style.overflowY = ""
+    }
+    ui.stack.style.fontSize = fontSize + "px"
     const look = { lang: status.lang, target: status.target, names: status.speakers }
     const clocks = []
     const boxes = active.map((cue, index) => {
       const past = !paged && index < active.length - 1
       const { node, clock } = YtllCaption.build(cue, settings, { ...look, past })
+      node.addEventListener("pointerenter", () => {
+        ui.stack.querySelector(".pointed")?.classList.remove("pointed")
+        ui.pointed = cue
+        node.classList.add("pointed")
+      })
       if (clock) clocks.push(clock)
       return node
     })
@@ -261,9 +347,13 @@
       }
     }
     // The buttons stay in place: replacing them would end a drag and lose the keyboard focus.
-    while (ui.tools.nextSibling) ui.tools.nextSibling.remove()
-    if (!ui.tools.isConnected) ui.stack.append(ui.tools)
+    for (const previous of ui.stack.querySelectorAll(".cue")) previous.remove()
     ui.stack.append(...boxes)
+    if (fixed) {
+      ui.stack.scrollTop = paged ? 0 : ui.stack.scrollHeight
+      wordClock(video.currentTime * 1000)
+      return
+    }
     // Keep the current utterance readable at both high zoom and high placement.
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
@@ -373,17 +463,20 @@
 
   // ---- phrases, moving between subtitles ----------------------------------------------------
 
-  async function savePhrase() {
+  async function savePhrase(pointed) {
     if (!video) return
     const selection = ui?.root.shadowRoot.getSelection?.() || getSelection()
     const selected = selection?.isCollapsed ? null : selection?.anchorNode?.parentElement?.closest(".source")
     const source = ui?.stack.contains(selected) && selected?.contains(selection?.focusNode) ? selected : null
-    const cue = source?.cue || groups[ytllIndexAt(groups, video.currentTime * 1000)]
+    const cue = source?.cue || pointed || ui?.currentCue || groups[ytllIndexAt(groups, video.currentTime * 1000)]
     if (!cue) return say("保存できる字幕がまだありません")
     const phrase = ytllPhrase(videoId, cue, source, selection)
     try {
       const saved = await ytllApi("/api/phrases", phrase)
-      say(saved.new ? `「${phrase.text}」を保存しました` : "このフレーズは保存済みです")
+      const excerpt = Array.from(phrase.text)
+      const text = excerpt.slice(0, 28).join("") + (excerpt.length > 28 ? "…" : "")
+      say((saved.new ? "「フレーズ」に保存しました　" : "保存済み　") + text)
+      chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
       say(error.message)
     }
@@ -411,14 +504,15 @@
     if (goal) seek(goal.start, false)
   }
 
-  async function markMiss() {
+  async function markMiss(pointed) {
     if (!videoId || !video || inAd()) return
-    const pos = Math.round(video.currentTime * 1000)
+    const cue = pointed ?? ui?.currentCue
+    const pos = cue?.start ?? Math.round(video.currentTime * 1000)
     try {
-      const result = await ytllApi(`/api/videos/${videoId}/miss`, { pos })
+      const result = await ytllApi(`/api/videos/${videoId}/miss`, { pos, end: cue?.end })
       say(
         ytllClock(pos) +
-          (result.queued ? "　復習用に端末へ一時保存しました" : "　聞き逃しを復習に追加しました"),
+          (result.queued ? "　復習用に端末へ一時保存しました" : "　「今日の聞き取り」に残しました"),
       )
     } catch (error) {
       say(error.message)
@@ -594,6 +688,7 @@
     cues = []
     groups = []
     pageStart = null
+    if (ui) ui.pointed = ui.currentCue = null
     status = {}
     live = false
     watched = 0
@@ -622,6 +717,7 @@
     }
     if (ready) YtllDock.show(settings, video ? host : null)
     if (!video) {
+      clearBand()
       endReplay(false)
       nativeCaptions.remove()
       ui?.root.remove()
@@ -690,17 +786,19 @@
       // Share the overlay's current window with the panel. Never send a
       // transcript to popup/status polls or resend an unchanged window.
       const sendCues = message.panel && captionKey && message.known !== captionKey
+      const messages = { ...status.messages }
+      if (!recording) delete messages.capture
       reply({
         videoId,
         hasVideo: Boolean(video),
-        status,
+        status: { ...status, messages },
         live,
         recording,
         offline,
         count: total,
         title: videoId ? details().title : "",
         ms: position(),
-        around: YtllDock.around(),
+        playerHeight: ui?.root.clientHeight,
         ...(sendCues ? { captionKey, cues } : {}),
       })
     } else if (message.type === "miss") {
@@ -714,7 +812,7 @@
     } else if (message.type === "seek" && video) {
       seek(message.ms, message.play)
     } else if (message.type === "toggle-subtitles") {
-      ytllSave({ on: !settings.on, folded: false })
+      ytllSave({ on: !settings.on || settings.folded, folded: false })
     } else if (message.type === "save-phrase") {
       savePhrase()
     }
@@ -746,6 +844,7 @@
     document.removeEventListener("keydown", onKey, true)
     removeEventListener("pagehide", flush)
     nativeCaptions.remove()
+    clearBand()
     YtllDock.remove()
     ui?.root.remove()
   }

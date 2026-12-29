@@ -6,9 +6,6 @@ const YtllTheme = (() => {
   // The server writes the choice into its page. The extension remembers it here, because its own
   // settings can only be read after the page was already shown.
   let theme = root.dataset.theme || remembered() || "auto"
-  // Inside YouTube's page, "auto" means YouTube's own theme.
-  let around = new URLSearchParams(location.search).get("around")
-
   function remembered() {
     try {
       return localStorage.getItem("ytll-theme")
@@ -18,8 +15,7 @@ const YtllTheme = (() => {
   }
 
   function paint() {
-    const outside = around ? around === "dark" : system.matches
-    const dark = theme === "auto" ? outside : theme === "dark"
+    const dark = theme === "auto" ? system.matches : theme === "dark"
     root.dataset.bsTheme = dark ? "dark" : "light"
   }
 
@@ -32,13 +28,7 @@ const YtllTheme = (() => {
     paint()
   }
 
-  function follow(page) {
-    if (around === page) return
-    around = page
-    paint()
-  }
-
   system.addEventListener("change", paint)
   paint()
-  return { follow, set }
+  return { set }
 })()

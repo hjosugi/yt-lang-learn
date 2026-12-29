@@ -162,17 +162,32 @@ def default_folder() -> Path:
     return folder("YTLL_VIDEOS", Path.home() / "Videos" / "yt-lang-learn")
 
 
-def ffmpeg(args: list[str], cwd: str) -> None:
-    done = subprocess.run(
-        ["ffmpeg", "-v", "error", "-nostdin", "-y", *args], cwd=cwd, capture_output=True, text=True
-    )
-    if done.returncode != 0:
-        raise RuntimeError("ffmpeg: " + done.stderr.strip()[-400:])
+def ffmpeg(args: list[str], cwd: str, check=None) -> None:
+    with subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-nostdin", "-y", *args],
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        while True:
+            try:
+                _, errors = proc.communicate(timeout=0.4 if check else None)
+                break
+            except subprocess.TimeoutExpired:
+                try:
+                    check()
+                except BaseException:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+        if proc.returncode != 0:
+            raise RuntimeError("ffmpeg: " + errors.strip()[-400:])
 
 
 def make_video(
     video: dict, cues: list[dict], folder: Path, *, burn: bool, comments: bool, quality: str = "720",
-    section: tuple[int, int] | None = None, say=lambda message: None,
+    section: tuple[int, int] | None = None, say=lambda message: None, check=None,
 ) -> Path:  # fmt: skip
     """MKV with switchable subtitle tracks, or (burn) an MP4 with everything drawn into the picture."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -202,7 +217,7 @@ def make_video(
         if burn:
             say("字幕を映像に書き込んでいます")
             ffmpeg(["-i", source.name, "-vf", "ass=sub0.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                    "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], work)  # fmt: skip
+                    "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], work, check)  # fmt: skip
             made, target = Path(work) / "out.mp4", folder / f"{name}.mp4"
         else:
             say("字幕を動画に入れています")
@@ -215,8 +230,10 @@ def make_video(
             args += ["-c", "copy", "-disposition:s:0", "default"]
             for index, (title, _, _) in enumerate(variants):
                 args += [f"-metadata:s:s:{index}", f"title={title}"]
-            ffmpeg([*args, "out.mkv"], work)
+            ffmpeg([*args, "out.mkv"], work, check)
             made, target = Path(work) / "out.mkv", folder / f"{name}.mkv"
+        if check:
+            check(saving=True)
         return keep_copy(made, target)
 
 

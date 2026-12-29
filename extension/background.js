@@ -103,6 +103,15 @@ async function hasRecorder() {
   return (await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] })).length > 0
 }
 
+async function showCapture(tabId, active) {
+  if (active) {
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#cc0000" })
+    await chrome.action.setBadgeTextColor({ tabId, color: "#ffffff" })
+  }
+  await chrome.action.setBadgeText({ tabId, text: active ? "REC" : "" })
+  await chrome.action.setTitle({ tabId, title: active ? "このタブの音声を取り込み中。開いて停止" : "yt-lang-learn" })
+}
+
 // The popup asks for the stream id, because opening it is what gives us the right to the tab.
 async function startCapture({ streamId, tabId, videoId }) {
   await stopCapture()
@@ -117,7 +126,7 @@ async function startCapture({ streamId, tabId, videoId }) {
     return answer ?? { error: "録音を開始できませんでした" }
   }
   await chrome.storage.session.set({ capture: { tabId, videoId } })
-  await chrome.action.setBadgeText({ text: "録", tabId })
+  await showCapture(tabId, true)
   await tellPage(tabId, true)
   return { value: true }
 }
@@ -130,7 +139,7 @@ async function stopCapture() {
     await chrome.offscreen.closeDocument()
   }
   if (capture) {
-    await chrome.action.setBadgeText({ text: "", tabId: capture.tabId }).catch(() => {})
+    await showCapture(capture.tabId, false).catch(() => {})
     await tellPage(capture.tabId, false)
   }
   return { value: true }
@@ -162,7 +171,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       const info = value
         ? await chrome.runtime.sendMessage({ to: "recorder", type: "status" }).catch(() => null)
         : null
-      return { value, status: info?.status || "" }
+      return { value, status: info?.status || "", problem: info?.problem }
     },
   }[message.type]
   if (!work) return false

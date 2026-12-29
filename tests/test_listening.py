@@ -511,5 +511,24 @@ def test_capped_day_still_links_pending_marks_without_grading_more(store):
     assert full["pending"] == {"video_id": OTHER, "title": "", "at": 4000}
     seed(store, OTHER, lines=["Look here."])
     assert "pending" not in listening.lesson(store)
+    assert listening.lesson(store)["latest_miss"]["pos"] == 4000
     assert not listening.lesson(store)["cards"]
     assert len(store.rows("SELECT * FROM reviews")) == 1
+
+
+def test_visible_caption_mark_keeps_short_adjacent_and_grouped_lines(store):
+    store.touch_video(VID)
+    store.set_video(VID, lang="en", source="manual:en", checked_at=now())
+    lines = [
+        Unit(0, 2990, "Did anyone bring an umbrella?"),
+        Unit(3000, 3990, "I left mine"),
+        Unit(4000, 5990, "on the train."),
+    ]
+    store.add_units(VID, lines)
+    listening.mark(store, VID, 3000, 5990)
+    card = listening.lesson(store)["cards"][0]
+    assert card["context"] == "I left mine on the train."
+    assert (card["start"], card["end"]) == (3000, 5990)
+    listening.mark(store, VID, 4000, 5990)
+    assert listening.video_lesson(store, VID)[0]["context"] == "on the train."
+    assert store.row("SELECT COUNT(*) AS n FROM misses")["n"] == 2

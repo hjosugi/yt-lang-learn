@@ -23,9 +23,13 @@ from . import (
     hermes,
     history,
     listening,
+    localmt,
+    models,
     muse,
     notes,
+    picker,
     playback,
+    preflight,
     reader,
     review,
     search,
@@ -61,6 +65,7 @@ PAGES = {
     "/phrases.js": ("phrases.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/listen.js": ("listen.js", "text/javascript; charset=utf-8"),
+    "/storage.js": ("storage.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/videos.js": ("videos.js", "text/javascript; charset=utf-8"),
@@ -92,34 +97,67 @@ class App:
         self.store, self.engine = store, engine
         self.exports: list[dict] = []
         self._export_lock = threading.Lock()  # one at a time: they are heavy on disk and network
+        self._jobs = threading.Lock()
         self._ids = 0
         self.archive = Archive(engine)
         self.coach_lock = threading.Lock()
         self.notes = notes.Recorder(store)
+        self.preflight = preflight.Preflight(engine)
 
     def start_export(self, video: dict, options: dict) -> dict:
-        self._ids += 1
-        job = {"id": self._ids, "video_id": video["id"], "title": video["title"], "state": "waiting",
-               "message": "順番を待っています", "path": "", "at": now()}  # fmt: skip
-        self.exports.insert(0, job)
-        del self.exports[30:]
+        with self._jobs:
+            self._ids += 1
+            job = {"id": self._ids, "video_id": video["id"], "title": video["title"], "state": "waiting",
+                   "message": "順番を待っています", "path": "", "at": now()}  # fmt: skip
+            self.exports.insert(0, job)
+            self.exports[:] = [
+                item
+                for i, item in enumerate(self.exports)
+                if i < 30 or item["state"] in ("waiting", "running", "cancelling", "saving")
+            ]
+
+        def progress(message=None, *, saving=False):
+            with self._jobs:
+                if job["state"] in ("cancelling", "cancelled"):
+                    raise InterruptedError("キャンセルしました")
+                if saving:
+                    job.update(state="saving", message="保存しています")
+                elif message:
+                    job.update(state="running", message=message)
 
         def work() -> None:
             with self._export_lock:
-                job["state"] = "running"
                 try:
+                    progress("字幕を確認しています")
                     cues = self.store.cues(video["id"], self.engine.target(video))
-                    path = make_video(
-                        video, cues, default_folder(), say=lambda m: job.update(message=m), **options
-                    )
-                    if not options["section"] and self.store.video(video["id"]):
+                    path = make_video(video, cues, default_folder(), say=progress, check=progress, **options)
+                    if not options["section"]:
                         self.store.remember_media(video["id"], path)
-                    job.update(state="done", message="できました", path=str(path))
+                    with self._jobs:
+                        job.update(state="done", message="", path=str(path))
                 except Exception as error:
-                    job.update(state="failed", message=str(error))
+                    with self._jobs:
+                        if job["state"] in ("cancelling", "cancelled"):
+                            job.update(state="cancelled", message="")
+                        else:
+                            job.update(state="failed", message=str(error))
 
         threading.Thread(target=work, daemon=True).start()
-        return job
+        return job.copy()
+
+    def cancel_export(self, job_id: int, dismiss: bool) -> None:
+        with self._jobs:
+            for job in self.exports:
+                if job["id"] != job_id:
+                    continue
+                if dismiss and job["state"] in ("failed", "cancelled", "done"):
+                    self.exports.remove(job)
+                    return
+                if not dismiss and job["state"] in ("waiting", "running"):
+                    state = "cancelled" if job["state"] == "waiting" else "cancelling"
+                    job.update(state=state, message="")
+                    return
+        raise BadRequest("作成状況が変わりました。一覧を更新してください。")
 
 
 class Server(ThreadingHTTPServer):
@@ -246,11 +284,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def ping(self) -> dict:
         settings = self.store.settings()
+        available = self.engine.ai.candidates(settings["ai"])
+        if settings["ai"] == "local" and not localmt.installed():
+            available = []
+        check = self.app.preflight.confirmed(settings)
         return {
             "app": "ytll",
             "version": __version__,
             "settings": settings,
-            "ai": self.engine.ai.candidates(settings["ai"]),
+            "ai": available,
+            "translation_check": check if check and check["provider"] in available else None,
         }
 
     def watch(self, video: str) -> dict:
@@ -308,10 +351,12 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True}
 
     def miss(self, video: str) -> dict:
-        pos = whole(self._body().get("pos"), -1)
+        body = self._body()
+        pos = whole(body.get("pos"), -1)
         if not 0 <= pos < 1 << 48:
             raise BadRequest("再生位置が必要です")
-        return {"id": listening.mark(self.store, video, pos)}
+        end = whole(body["end"]) if "end" in body else None
+        return {"id": listening.mark(self.store, video, pos, end)}
 
     def muse_usage(self) -> dict:
         self._body()
@@ -375,6 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             "offline": bool(self.store.media(video)),
             "cards": cards,
             "muse": muse.packet(muse.for_video(self.store, video, cards)) if cards else "",
+            "caption_job": self.store.row("SELECT state,message FROM archive_jobs WHERE video_id=?", video),
             "has_captions": bool(self.store.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", video)),
             "visits": self.store.row("SELECT COUNT(*) AS n FROM watches WHERE video_id=?", video)["n"],
             "sessions": self.store.rows(
@@ -508,7 +554,35 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.start_export(found, options)
 
     def export_list(self) -> list:
-        return self.app.exports.copy() + self.app.archive.active()
+        with self.app._jobs:
+            jobs = [job.copy() for job in self.app.exports]
+        full = []
+        for vid, view in self.engine._watched():
+            if view.everything:
+                video = self.store.video(vid)
+                if video:
+                    full.append(
+                        {
+                            "mode": "full",
+                            "state": "running",
+                            "video_id": vid,
+                            "title": video["title"],
+                            "message": "最後まで字幕と訳を作っています",
+                        }
+                    )
+        return jobs + full + self.app.archive.active()
+
+    def cancel_export(self, job: str) -> dict:
+        self.app.cancel_export(int(job), self._body().get("dismiss") is True)
+        return {"ok": True}
+
+    def cancel_captions(self, video: str) -> dict:
+        body = self._body()
+        if body.get("mode") == "full":
+            self.engine.cancel_full(video)
+        else:
+            self.app.archive.cancel(video, dismiss=body.get("dismiss") is True)
+        return {"ok": True}
 
     # ---- history, phrases, review ----------------------------------------------------
 
@@ -544,12 +618,26 @@ class Handler(BaseHTTPRequestHandler):
             for item in page["items"]:
                 timing.scene(self.store, item)
             return page
+        if self.query.get("view") == "marks" and self.query.get("video"):
+            return self.store.rows(
+                "SELECT DISTINCT start, COALESCE(NULLIF(context,''),text) AS source "
+                "FROM phrases WHERE video_id=?",
+                self.query["video"],
+            )
         sql = "SELECT p.*, v.title FROM phrases p LEFT JOIN videos v ON v.id=p.video_id WHERE 1=1"
         args: list = []
         if self.query.get("video"):
             sql, args = sql + " AND p.video_id=?", [*args, self.query["video"]]
         if self.query.get("learning") in ("0", "1"):
             sql, args = sql + " AND p.learning=?", [*args, int(self.query["learning"])]
+        if self.query.get("view") == "panel":
+            offset = whole(self.query.get("offset"))
+            count = self.store.row("SELECT count(*) AS n FROM (" + sql + ")", *args)["n"]
+            size = 50
+            items = self.store.rows(
+                sql + " ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?", *args, size, offset
+            )
+            return {"count": count, "offset": offset, "size": size, "items": items}
         return self.store.rows(
             sql + " ORDER BY p.created_at DESC, p.id DESC LIMIT 200 OFFSET ?",
             *args,
@@ -586,9 +674,24 @@ class Handler(BaseHTTPRequestHandler):
             )
         return {"ok": True}
 
-    def send_phrases(self) -> dict:
+    def preview_phrases(self) -> dict:
         rows = hermes.pick(self.store, self._body().get("ids"))
         settings = self.store.settings()
+        return {
+            "message": hermes.message(rows),
+            "count": len(rows),
+            "hermes_to": settings["hermes_to"],
+            "hermes_host": settings["hermes_host"],
+        }
+
+    def send_phrases(self) -> dict:
+        request = self._body()
+        rows = hermes.pick(self.store, request.get("ids"))
+        settings = self.store.settings()
+        if any(key in request and request[key] != settings[key] for key in ("hermes_host", "hermes_to")):
+            raise BadRequest("送信先が変更されました。もう一度確認してください。")
+        if "message" in request and request["message"] != hermes.message(rows):
+            raise BadRequest("フレーズが変更されました。送信内容を確認し直してください。")
         return {"sent": hermes.send(rows, settings["hermes_to"], settings["hermes_host"])}
 
     def connections(self) -> dict:
@@ -599,11 +702,37 @@ class Handler(BaseHTTPRequestHandler):
             git = {"ready": False, "error": str(error)}
         if self.app.notes.error:
             git["error"] = self.app.notes.error
-        return {"git": git, "hermes": bool(self.store.settings()["hermes_host"]) or hermes.installed()}
+        return {
+            "git": git,
+            "hermes": bool(self.store.settings()["hermes_host"]) or hermes.installed(),
+            "models": models.OPTIONS,
+            "local_installed": localmt.installed(),
+        }
+
+    def translator_status(self) -> dict:
+        return self.app.preflight.status(self._body())
+
+    def test_translation(self) -> dict:
+        return self.app.preflight.apply(self._body())
+
+    def install_local_model(self) -> dict:
+        self._body()
+        try:
+            localmt.install()
+        except OSError as error:
+            raise ValueError(
+                "英日モデルを取得できませんでした。接続と空き容量を確認してください。"
+            ) from error
+        return {"installed": localmt.installed()}
+
+    def choose_folder(self) -> dict:
+        return {"folder": picker.choose(self._body().get("git_dir", ""))}
+
+    def inspect_folder(self) -> dict:
+        return notes.inspect_folder(self._body())
 
     def record_notes(self) -> dict:
-        self._body()
-        done = notes.sync(self.store)
+        done = notes.sync(self.store, self._body())
         self.app.notes.error = ""
         return done
 
@@ -663,6 +792,8 @@ ROUTES = tuple(
         ("GET", V + "/text", Handler.text_file),
         ("POST", V + "/export", Handler.export),
         ("POST", V + "/retry", Handler.retry),
+        ("POST", V + "/cancel", Handler.cancel_captions),
+        ("POST", r"/api/exports/(?P<job>\d{1,12})/cancel", Handler.cancel_export),
         ("GET", r"/api/exports", Handler.export_list),
         ("GET", r"/api/history", Handler.history),
         ("POST", r"/api/scenes", Handler.scenes),
@@ -672,8 +803,14 @@ ROUTES = tuple(
         ("GET", r"/api/review", Handler.due),
         ("POST", r"/api/review/(?P<phrase>\d{1,12})", Handler.answer),
         ("POST", r"/api/settings", Handler.save_settings),
+        ("POST", r"/api/translation/status", Handler.translator_status),
+        ("POST", r"/api/translation/test", Handler.test_translation),
+        ("POST", r"/api/models/local", Handler.install_local_model),
         ("GET", r"/api/connections", Handler.connections),
+        ("POST", r"/api/git/inspect", Handler.inspect_folder),
+        ("POST", r"/api/git/choose", Handler.choose_folder),
         ("POST", r"/api/git/sync", Handler.record_notes),
+        ("POST", r"/api/hermes/preview", Handler.preview_phrases),
         ("POST", r"/api/hermes/send", Handler.send_phrases),
     )
 )

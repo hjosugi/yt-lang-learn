@@ -1,0 +1,29 @@
+html { width: 32rem; max-width: 100%; }
+main { padding: var(--space-3); }
+.form-check { margin: 0; min-height: 0; }
+.form-switch { padding: 0; font-size: var(--text-title); font-weight: 600; }
+.form-switch .form-check-input { margin: 0; }
+#quick select { width: 14rem; }
+.pixels { gap: var(--space-1); }
+.pixels input { width: 5.5rem; }
+header, #audio { padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
+#recording.active { color: var(--red-text); font-weight: 600; }
+#recording.active::before { content: ""; display: inline-block; border-radius: 50%; background: currentColor;
+  width: .75em; height: .75em; margin-right: var(--space-2); }
+#result.error { color: var(--red-text); }
+legend { float: none; margin-bottom: var(--space-2); }
+.places { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.places button { flex: 1 0 auto; }
+.places [aria-pressed=true] { border-color: var(--red-text); background: var(--tint); }
+.places [aria-pressed=true]::before { content: "✓ "; }
+nav { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+nav button { padding: 0; background: none; border: 0; text-decoration: underline; text-underline-offset: .2em; }
+nav :is(button,a):hover { color: var(--red-text); }
+@media (width < 26rem) {
+  #quick > .bar { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-1); }
+  #quick select { width: 100%; }
+}
+@media (max-width: 360px) {
+  main { padding-inline: var(--space-2); }
+  #quick select { padding-inline: var(--space-1) 1.25rem; background-position: right var(--space-1) center; }
+}

@@ -298,7 +298,11 @@ def test_phrases_go_to_hermes_and_git(port, tmp_path, monkeypatch):
     phrase = {"video_id": VIDEO, "start": 61000, "end": 63000, "text": "no shot", "tr": "ありえない"}
     made = call(port, "POST", "/api/phrases", phrase)[1]["id"]
     assert call(port, "POST", "/api/hermes/send", {"ids": []})[0] == 400
-    assert call(port, "POST", "/api/hermes/send", {"ids": [made]})[1] == {"sent": 1}
+    preview = call(port, "POST", "/api/hermes/preview", {"ids": [made]})[1]
+    assert f"https://youtu.be/{VIDEO}?t=60" in preview["message"]
+    assert call(port, "POST", "/api/hermes/send", {"ids": [made], "message": "old"})[0] == 400
+    assert not (folder / "hermes.args").exists()
+    assert call(port, "POST", "/api/hermes/send", {"ids": [made], **preview})[1] == {"sent": 1}
     assert (folder / "hermes.args").read_text().strip() == "send --to telegram --file -"
     assert (folder / "hermes.text").read_text() == f"no shot\nありえない\nhttps://youtu.be/{VIDEO}?t=60"
     call(port, "POST", "/api/settings", {"hermes_to": "telegram; rm"})
@@ -325,3 +329,148 @@ def test_phrases_go_to_hermes_and_git(port, tmp_path, monkeypatch):
     call(port, "POST", "/api/settings", {"git_dir": str(tmp_path / "notes")})
     assert call(port, "POST", "/api/git/sync", {})[1]["committed"] is True
     assert call(port, "GET", "/api/connections")[1]["git"]["ready"] is True
+
+
+def test_test_translation_applies_only_a_verified_choice(port, monkeypatch):
+    from ytll import ai, preflight
+
+    monkeypatch.setattr(preflight, "readiness", lambda name: "signed_in")
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: name)
+    path = "/api/translation/test"
+    choices = {"ai": "codex", "codex_model": "gpt-6.3-astra", "codex_effort": "low"}
+    before = call(port, "GET", "/api/ping")[1]["settings"]
+
+    def fake(provider, prompt, level, *, timeout, settings):
+        assert provider == "codex" and "umbrella" in prompt
+        assert settings["codex_model"] == choices["codex_model"] and settings["codex_effort"] == "low"
+        return json.dumps({"c": [[0, 0, "I left my umbrella on the train.", "電車に傘を忘れた。"]]})
+
+    monkeypatch.setattr(ai, "run_cli", lambda *a, **kw: "{}")
+    assert call(port, "POST", path, choices)[0] == 400
+    assert call(port, "GET", "/api/ping")[1]["settings"] == before
+    monkeypatch.setattr(ai, "run_cli", fake)
+    assert call(port, "POST", path, choices | {"codex_model": "unknown"})[0] == 400
+    assert call(port, "POST", path, choices | {"codex_effort": "invalid"})[0] == 400
+    status, done = call(port, "POST", path, choices)
+    assert status == 200 and done["settings"]["ai"] == "codex" and "傘" in done["last"]["translation"]
+    path = "/api/translation/status"
+    assert call(port, "POST", path, choices)[1]["last"] == done["last"]
+    assert not call(port, "POST", path, choices | {"codex_effort": "medium"})[1]["last"]
+    assert not call(port, "GET", "/api/history")[1]
+
+
+def test_manual_complete_can_be_cancelled_separately(port):
+    video = f"/api/videos/{VIDEO}"
+    call(port, "POST", video + "/complete", {})
+    assert call(port, "GET", "/api/exports")[1][0]["mode"] == "full"
+    assert call(port, "POST", video + "/cancel", {"mode": "full"})[0] == 200
+    assert not call(port, "GET", "/api/exports")[1]
+
+
+def test_local_model_required_and_only_for_supported_pair(port, monkeypatch):
+    from ytll import localmt
+
+    monkeypatch.setattr(localmt, "installed", lambda: False)
+    local = {"ai": "local"}
+    assert call(port, "POST", "/api/translation/status", local)[1]["state"] == {"local": "missing"}
+    assert call(port, "POST", "/api/translation/test", local)[0] == 400
+    call(port, "POST", "/api/settings", {"learning": "fr"})
+    assert call(port, "POST", "/api/translation/status", local)[0] == 400
+
+
+def test_clear_history_languages_then_keep_english_only(tmp_path):
+    with closing(Store(tmp_path / "db")) as store:
+        store.update_settings({"history_skip": "*"})
+        assert all(not store.keeps_history({"lang": lang}) for lang in ["en", "und", "", "sv"])
+        store.update_settings({"history_skip": "en,*"})
+        assert store.keeps_history({"lang": "en-US"})
+        assert all(not store.keeps_history({"lang": lang}) for lang in ["ja", "und", "", "sv"])
+
+
+def test_older_bookmarks_and_status_survive_changing_tabs(port):
+    path = f"/api/videos/{VIDEO}"
+    call(port, "POST", path + "/watch", {"title": "Long video"})
+    with closing(Store()) as db:
+        for i in range(260):
+            db.run(
+                "INSERT INTO phrases(video_id,start,end,text,created_at,due_at) VALUES(?,?,?,?,?,0)",
+                VIDEO,
+                i,
+                i + 1,
+                f"phrase {i}",
+                i,
+            )
+    panel = call(port, "GET", "/api/phrases?view=panel&offset=250")[1]
+    assert panel["count"] == 260 and len(panel["items"]) == 10
+    assert panel["items"][-1]["text"] == "phrase 0"
+    marks = call(port, "GET", "/api/phrases?view=marks&video=" + VIDEO)[1]
+    assert {row["start"]: row["source"] for row in marks} == {i: f"phrase {i}" for i in range(260)}
+    call(port, "POST", path + "/retry", {})
+    assert call(port, "GET", path + "/practice?view=read")[1]["caption_job"]["state"] == "waiting"
+    call(port, "POST", path + "/cancel", {"mode": "captions"})
+    assert call(port, "GET", path + "/practice?view=practice")[1]["caption_job"]["state"] == "cancelled"
+
+
+def test_preview_in_learning_language_survives_failed_change(port, monkeypatch):
+    from ytll import ai, preflight
+
+    monkeypatch.setattr(preflight, "readiness", lambda name: "signed_in")
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: name)
+    call(port, "POST", "/api/settings", {"learning": "fr"})
+    path = "/api/translation/test"
+    sample = preflight.SAMPLES["fr"]
+
+    def fake(provider, prompt, level, *, timeout, settings):
+        assert sample in prompt
+        if provider == "claude":
+            raise ai.AIError("login")
+        return json.dumps({"c": [[0, 0, sample, "傘を忘れた"]]})
+
+    monkeypatch.setattr(ai, "run_cli", fake)
+    assert call(port, "POST", path, {"ai": "codex"})[0] == 200
+    assert call(port, "POST", path, {"ai": "claude"})[0] == 400
+    result = call(port, "GET", "/api/ping")[1]
+    assert result["settings"]["ai"] == "codex" and result["translation_check"]["provider"] == "codex"
+    call(port, "POST", "/api/settings", {"learning": "en"})
+    assert call(port, "GET", "/api/ping")[1]["translation_check"] is None
+
+
+def test_preflight_checks_login_without_running_a_model(monkeypatch):
+    from subprocess import CompletedProcess
+
+    from ytll import preflight
+
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: name)
+    seen = []
+
+    def run(args, **options):
+        seen.append(args)
+        if args[0] == "claude":
+            return CompletedProcess(args, 0, '{"loggedIn":false}')
+        assert "OPENAI_API_KEY" not in options["env"]
+        return CompletedProcess(args, 0, "")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "not-used")
+    monkeypatch.setattr(preflight.subprocess, "run", run)
+    assert preflight.readiness("claude") == "login"
+    assert preflight.readiness("codex") == "signed_in"
+    assert seen == [["claude", "auth", "status", "--json"], ["codex", "login", "status"]]
+
+
+def test_preflight_auto_reports_the_actual_translator(port, monkeypatch):
+    from ytll import ai, preflight
+
+    tried = []
+
+    def answer(provider, *args, **kwargs):
+        tried.append(provider)
+        if provider == "claude":
+            raise ai.AIError("limit")
+        return json.dumps({"c": [[0, 0, preflight.SAMPLES["en"], "電車に傘を忘れました。"]]})
+
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: name)
+    monkeypatch.setattr(ai, "run_cli", answer)
+    status, result = call(port, "POST", "/api/translation/test", {"ai": "auto"})
+    assert status == 200 and tried == ["claude", "codex"]
+    assert result["last"]["provider"] == "codex"
+    assert call(port, "GET", "/api/ping")[1]["translation_check"]["provider"] == "codex"

@@ -95,16 +95,18 @@ async function start(message) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.to === "recorder" && message.type === "status") {
     const now = Date.now()
+    let problem = sendFailed
     let status = "再生を待っています"
     if (sendFailed) status = "音声を送れません。端末のサーバーを確認してください。"
     else if (player?.playing && now - player.wall <= 5000) {
       if (!listeningSince) status = "タブの音声を準備中です"
-      else if (now - Math.max(listeningSince, lastHeard) > 5000)
+      else if (now - Math.max(listeningSince, lastHeard) > 5000) {
+        problem = true
         status = "音声が届いていません。動画のミュートや音量を確認してください。"
-      else if (lastSent >= listeningSince) status = "このPCで音声を認識中です"
+      } else if (lastSent >= listeningSince) status = "このPCで音声を認識中です"
       else status = "音声を取り込み中です"
     }
-    reply({ status })
+    reply({ status, problem })
     return false
   }
   if (message.to === "recorder" && message.type === "finish") {

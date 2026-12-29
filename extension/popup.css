@@ -1,25 +1,30 @@
-/* The popup is opened over a playing video: the look of the subtitles stays in view while it is set. */
-html { width: 35rem; max-width: 100%; }
-form { display: grid; container: popup / inline-size; }
-header { position: sticky; top: 0; z-index: 1; display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-3) 0;
-  background: var(--paper); border-bottom: 1px solid var(--line); }
-header > .form-switch { padding: 0; font-weight: 600; }
+form { container: popup / inline-size; max-width: 78rem; margin-inline: auto; padding: var(--space-3);
+  display: grid; align-items: start; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+header, nav { grid-column: 1 / -1; }
+header, aside, #example { display: grid; gap: var(--space-2); }
+.form-switch { padding: 0; font-weight: 600; }
+#pixels { width: 6rem; }
+@media (min-width: 58rem) {
+  form { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  aside { grid-column: 2; grid-row: 2; position: sticky; top: var(--space-3); }
+  section { grid-row: 2; grid-column: 1; }
+}
 .form-switch .form-check-input { margin: 0; }
 .alert-text { color: var(--red-text); }
 #status:empty { display: none; }
-#preview { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); place-items: safe end center; min-height: 8.5rem; padding-bottom: var(--space-2);
-  max-height: 12rem; overflow: auto; border-radius: var(--bs-border-radius-sm); background: #4a4a4a center / cover; }
-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding: var(--space-3); }
+#preview { display: grid; grid-template-columns: minmax(0, 1fr); place-items: safe center; padding-block: var(--space-3);
+  min-height: 12rem; max-height: 65vh; overflow: auto; background: #323232 center / cover; }
+@media (width < 58rem) { #preview { max-height: none; } }
+section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.form-range { max-width: 16rem; }
 fieldset { display: grid; gap: var(--space-2); min-width: 0; }
 legend { float: none; margin: 0 0 var(--space-1); }
 .form-check { margin: 0; min-height: 0; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); margin: 0; text-wrap: balance; }
 .field > :is(select, input) { grid-column: 1 / -1; }
 .field output { font-variant-numeric: tabular-nums; }
-.pair, .places { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
-.places { gap: var(--space-2); }
-.places [aria-pressed="true"] { border-color: var(--red-text); background: var(--tint); font-weight: 600; }
-.places [aria-pressed="true"]::after { content: "（開いています）"; font-weight: 400; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-3); }
+.field:has(output) { max-width: 16rem; }
 .colors { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .colors label { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
 .form-control-color { width: 3rem; }
@@ -30,7 +35,6 @@ nav { padding: var(--space-3); border-top: 1px solid var(--line); }
 @container popup (width < 24rem) {
   header { position: static; }
   .switch { column-gap: var(--space-1); justify-content: space-between; }
-  .places { grid-template-columns: minmax(0, 1fr); }
   dl { grid-template-columns: minmax(0, 1fr); }
   dd { margin-bottom: var(--space-2); }
 }

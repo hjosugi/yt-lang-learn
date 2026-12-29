@@ -1,0 +1,27 @@
+{
+  "claude": {
+    "models": {
+      "haiku": [""],
+      "sonnet": ["", "low", "medium", "high"],
+      "opus": ["", "low", "medium", "high"]
+    },
+    "defaults": {"fast": ["haiku", ""], "high": ["sonnet", "low"], "best": ["opus", "low"]}
+  },
+  "codex": {
+    "models": {
+      "": ["", "low", "medium", "high"],
+      "gpt-6.3-astra": ["", "low", "medium", "high"],
+      "gpt-6.2-astra": ["", "low", "medium", "high"],
+      "gpt-6.2-sol": ["", "low", "medium", "high"]
+    },
+    "defaults": {"fast": ["", "low"], "high": ["", "medium"], "best": ["", "high"]}
+  },
+  "hermes": {
+    "models": {"": [""], "deepseek-v4.1-flash": [""]},
+    "defaults": {"fast": ["", ""], "high": ["", ""], "best": ["", ""]}
+  },
+  "muse": {
+    "models": {"": ["low", "medium", "high"]},
+    "defaults": {"fast": ["", "low"], "high": ["", "medium"], "best": ["", "high"]}
+  }
+}
