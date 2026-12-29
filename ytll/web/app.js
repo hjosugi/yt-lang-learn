@@ -404,6 +404,7 @@ async function showSettings() {
         const done = await api("/api/translation/test", choices)
         Object.assign(settings, done.settings)
         Object.assign(draft, settings)
+        state.querySelector(`[data-paused="${done.last.provider}"]`)?.remove()
         result.replaceChildren(testResult(done.last))
         changed = false
         dirty.hidden = reset.hidden = true
@@ -419,6 +420,8 @@ async function showSettings() {
     test.disabled = true
     const inspect = async () => {
       test.disabled = true
+      result.replaceChildren()
+      state.textContent = "利用状況を確認中…"
       const { state: checks, last, paused = [], issues = {} } = await api("/api/translation/status", choices)
       if (version !== request || translation.disabled) return
       const labels = { signed_in: "ログイン済み", missing: "未インストール", login: "ログインが必要", installed: "インストール済み", unknown: "ログイン状態を確認できません" }
@@ -431,7 +434,7 @@ async function showSettings() {
           control.closest(".field").hidden = ["missing", "login"].includes(check)
         }
         const item = el("p", {}, methods[name] + "　" + labels[check])
-        if (paused.includes(name)) item.append(el("span.failed", {}, "　翻訳を休止中です。", issues[name], "試訳が成功すると再開します。"))
+        if (paused.includes(name)) item.append(el("span.failed", { "data-paused": name }, "　翻訳を休止中です。", issues[name], "試訳が成功すると再開します。"))
         if (check === "login") item.append("　端末で ", el("code", {}, name === "codex" ? "codex login" : "claude auth login"), " を実行してください。")
         if (check === "missing" && name === "muse") item.append("　端末で muse を使えるようにしてください。")
         if (check === "missing" && name !== "muse") item.append("　", link({
@@ -443,14 +446,18 @@ async function showSettings() {
       }))
       test.disabled = Object.values(checks).every((check) => ["missing", "login"].includes(check))
       test.className = "btn " + (last && !changed ? "btn-outline-secondary" : "btn-primary")
-      result.replaceChildren(last && !changed ? testResult(last) : el("p.note", {}, "この設定での翻訳は未確認です。"))
+      if (last && !changed) result.append(testResult(last))
+      else if (!test.disabled && !paused.length) result.append(el("p.note", {}, "この設定での翻訳は未確認です。"))
     }
-    const retry = action("状態を更新", inspect, false, true)
+    const checkStatus = () => inspect().catch(() => {
+      if (version === request) state.textContent = "利用状況を確認できません。状態を更新してください。"
+    })
+    const retry = action("状態を更新", checkStatus, false, true)
     translation.append(dirty, result, el("div.bar", {}, test, retry, reset))
     if (ai !== "local") translation.append(
       el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"),
       number("ai_ahead_min", "先読み時間（分・即時保存）", 60))
-    inspect().catch(() => { state.textContent = "利用状況を確認できません。状態を更新してください。" })
+    checkStatus()
   }
   if (draft.ai === "local" && !supportsLocal(settings)) {
     draft.ai = "off"

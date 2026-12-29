@@ -404,6 +404,9 @@ async function run() {
     }
     await web.route("**/api/translation/status", (route) => {
       const method = route.request().postDataJSON().ai
+      if (method === "hermes") return route.fulfill({ json: {
+        state: {hermes: "installed"}, paused: ["hermes"], issues: {hermes: "認証に失敗しました。"},
+      }})
       return route.fulfill({ json: {state: {[method]: method === "muse" ? "missing" : "installed"}} })
     })
     await select("ai","muse")
@@ -412,6 +415,8 @@ async function run() {
     await select("ai", "hermes")
     assert.equal(await web.locator("#set-claude_model").count(), 0)
     await select("hermes_model", "deepseek-v4.1-flash")
+    await web.getByText(/認証に失敗しました/).waitFor()
+    assert.equal(await web.getByText(/この設定での翻訳は未確認/).count(), 0)
     assert.equal((await getSettings()).ai, "off")
     await web.route("**/api/translation/test", (route) => {
       assert.equal(route.request().postDataJSON().hermes_model, "deepseek-v4.1-flash")
@@ -420,6 +425,15 @@ async function run() {
     await web.getByRole("button", {name:"翻訳を試して適用"}).click()
     await web.getByText(/翻訳テスト失敗/).waitFor()
     assert.equal((await getSettings()).ai,"off")
+    await web.route("**/api/translation/test", (route) => route.fulfill({json: {
+      settings: route.request().postDataJSON(),
+      last: {provider: "hermes", sample: "Hello", translation: "こんにちは", at: 1700000000},
+    }}))
+    await web.getByRole("button", {name:"翻訳を試して適用"}).click()
+    await web.getByText(/Hermes Agent で翻訳できました/).waitFor()
+    assert.equal(await web.getByText(/認証に失敗しました|翻訳を休止中|翻訳テスト失敗/).count(), 0)
+    await web.reload()
+    await web.locator("#set-ai").waitFor()
     await select("ai", "claude")
     await select("claude_model", "haiku")
     assert.equal(await web.locator("#set-claude_effort").count(), 0)
