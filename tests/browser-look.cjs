@@ -212,6 +212,8 @@ async function run() {
     await tab.mouse.move(grip.x + 20, grip.y + 8)
     await tab.mouse.down()
     await tab.mouse.move(grip.x + 520, grip.y + 48, { steps: 6 })
+    await tab.waitForTimeout(300) // Hold across two playback ticks before releasing.
+    assert.ok((await title.boundingBox()).x > grip.x + 400)
     await tab.mouse.up()
     await tab.waitForTimeout(200)
     assert.ok((await saved()).listBox.x > 35)

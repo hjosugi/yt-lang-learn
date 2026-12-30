@@ -35,6 +35,7 @@ const YtllDock = (() => {
   let box = null
   let frame = null
   let settings = null
+  let dragging = null
   let place = "none"
   let wide = 0
 
@@ -51,7 +52,9 @@ const YtllDock = (() => {
     node.addEventListener("pointerdown", (event) => {
       if (event.button) return
       event.preventDefault()
+      if (dragging) return
       node.setPointerCapture(event.pointerId)
+      dragging = node
       const from = { x: event.clientX, y: event.clientY, box: { ...settings.listBox }, width: settings.listWidth }
       const follow = (next) => {
         move(next.clientX - from.x, next.clientY - from.y, from)
@@ -62,6 +65,8 @@ const YtllDock = (() => {
         "lostpointercapture",
         () => {
           node.removeEventListener("pointermove", follow)
+          if (dragging !== node) return
+          dragging = null
           ytllSave({ listBox: settings.listBox, listWidth: settings.listWidth })
         },
         { once: true },
@@ -186,6 +191,7 @@ const YtllDock = (() => {
   }
 
   function remove() {
+    dragging = null
     root?.remove()
     root = box = frame = null
     push(0)
@@ -195,8 +201,10 @@ const YtllDock = (() => {
 
   /** Called on every tick: `player` is null while no video is open. */
   function show(next, player) {
+    const wanted = player ? next.list : "none"
+    // A playback tick still has the old coordinates until the pointer is released.
+    if (dragging && wanted === place) return
     settings = { ...next }
-    const wanted = player ? settings.list : "none"
     if (wanted !== place) {
       if (root) remove()
       place = wanted
