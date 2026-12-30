@@ -68,7 +68,7 @@ export function planUsage(providers, ai, syncTranslator) {
   function render() {
     if (draft) limitsFor(draft)
     const mode = { local: "端末内翻訳は利用枠を使いません。", off: "翻訳はオフです。" }[ai] || ""
-    note.textContent = mode + "他のアプリで使った分も含む、アカウント全体の使用率です。"
+    note.textContent = mode + "アカウント全体の使用率（他のアプリを含む）"
     if (!entries.length) return
     const first = chosen(ai)
     const rank = ({ name }) => first.includes(name) ? first.indexOf(name) : first.length

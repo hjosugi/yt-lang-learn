@@ -436,7 +436,7 @@ async function showSettings() {
         test.textContent = "もう一度試す"
         test.className = "btn btn-outline-secondary"
       } catch (error) {
-        result.replaceChildren(el("p.failed", {}, "翻訳テスト失敗　", error.message, " 設定は変更していません。"))
+        result.replaceChildren(el("p.failed", {}, "前回の翻訳テスト失敗　", error.message, " 設定は変更していません。"))
       } finally {
         retry.disabled = false
         translation.disabled = false
@@ -445,11 +445,12 @@ async function showSettings() {
     test.disabled = true
     const inspect = async () => {
       test.disabled = true
-      result.replaceChildren()
+      const failed = result.querySelector(".failed")
+      if (!failed) result.replaceChildren()
       state.textContent = subject + "を確認中…"
       const { state: checks, last, paused = [], issues = {} } = await api("/api/translation/status", choices)
       if (version !== request || translation.disabled) return
-      const labels = { signed_in: "ログイン済み", missing: "未インストール", login: "ログインが必要", installed: "インストール済み", unknown: "ログイン状態を確認できません" }
+      const labels = { signed_in: "このPCでログイン済み", missing: "未インストール", login: "ログインが必要", installed: "インストール済み", unknown: "ログイン状態を確認できません" }
       state.replaceChildren(...Object.entries(checks).map(([name, check]) => {
         if (name === "local") {
           if (check === "installed") downloaded()
@@ -471,6 +472,7 @@ async function showSettings() {
       }))
       test.disabled = Object.values(checks).every((check) => ["missing", "login"].includes(check))
       test.className = "btn " + (last && !changed ? "btn-outline-secondary" : "btn-primary")
+      if (failed) return // A login check cannot clear a failed translation test.
       if (last && !changed) result.append(testResult(last))
       else if (!test.disabled && !paused.length) result.append(el("p.note", {}, "この設定での翻訳は未確認です。"))
     }

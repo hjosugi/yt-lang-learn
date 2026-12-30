@@ -115,6 +115,8 @@ async function checkPlans(web, url, ext) {
   for (const size of ["100%", "200%"]) {
     await web.evaluate((size) => document.documentElement.style.fontSize = size, size)
     assert.ok(await web.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.ok(await section.getByRole("button", { name: "使用率を更新" }).evaluate((button) =>
+      button.clientHeight < 2 * parseFloat(getComputedStyle(button).lineHeight)))
     await screen(web, "plans-320-" + size)
   }
   await web.evaluate(() => document.documentElement.style.fontSize = "")
@@ -551,6 +553,9 @@ async function run() {
     })
     await web.getByRole("button", {name:"翻訳を試して適用"}).click()
     await web.getByText(/翻訳テスト失敗/).waitFor()
+    await web.getByRole("button", { name: "インストール状況を更新" }).click()
+    await web.getByText(/Hermes Agent　インストール済み/).waitFor()
+    await web.getByText(/前回の翻訳テスト失敗.*接続失敗の見本/).waitFor()
     assert.equal((await getSettings()).ai,"off")
     await web.route("**/api/translation/test", (route) => route.fulfill({json: {
       settings: route.request().postDataJSON(),

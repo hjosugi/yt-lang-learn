@@ -326,3 +326,6 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
   .quota-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
   .quota-row .note { text-align: start; }
 }
+@container usage (width < 12rem) {
+  .btn { --bs-btn-padding-x: var(--space-2); }
+}
