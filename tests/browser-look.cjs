@@ -20,7 +20,9 @@ async function checkPlans(web, url, ext) {
   const context = web.context()
   let state = "normal"
   const calls = []
-  await context.route("**/api/usage", (route) => {
+  let delay
+  await context.route("**/api/usage", async (route) => {
+    if (state === "offline") return route.abort()
     if (route.request().method() === "GET") {
       const installed = state === "empty" ? [] : ["claude", "codex"]
       const ai = state === "soon" ? "local" : state === "full" ? "auto" : ["empty", "off"].includes(state) ? "off" : "codex"
@@ -28,6 +30,7 @@ async function checkPlans(web, url, ext) {
     }
     const { provider } = route.request().postDataJSON()
     calls.push(provider)
+    if (provider === "claude" && delay) await delay
     if (state === "error" || provider === "codex" && state === "normal")
       return route.fulfill({ json: { error: "使用率を取得できません。ログインを確認してください。" } })
     const checked_at = Math.floor(Date.now() / 1000)
@@ -85,13 +88,27 @@ async function checkPlans(web, url, ext) {
   await section.getByText(/上限に到達/).waitFor()
   assert.equal(context.pages().filter((page) => page.url() === url).length, 1)
   await menu.close()
+  // Move to translation settings while one CLI is still checking its plan.
+  let release
+  delay = new Promise((resolve) => release = resolve)
+  await section.getByRole("button", { name: "使用率を更新" }).click()
+  await section.getByText(/上限に到達/).waitFor()
+  assert.equal(await section.getByRole("button", { name: "確認中…" }).count(), 1)
   const beforeSwitch = calls.length
   await section.getByRole("link", { name: "翻訳の設定" }).click()
   await web.locator("#set-ai").waitFor()
   await section.getByText(/上限に到達/).waitFor()
   await web.locator("#set-ai").selectOption("codex")
   await web.getByText(/Codex の週間枠は上限に到達/).waitFor()
+  await web.getByRole("button", { name: "ログイン状態を更新" }).waitFor()
+  release()
+  await section.getByText("残り57.5%").waitFor()
   assert.equal(calls.length, beforeSwitch)
+  state = "offline"
+  await section.getByRole("button", { name: "使用率を更新" }).click()
+  await section.getByText(/ytll serve/).waitFor()
+  assert.equal(await web.getByText(/上限に到達/).count(), 0)
+  state = "full"
   await web.goto(url)
   await section.getByText(/上限に到達/).waitFor()
   await web.setViewportSize({ width: 320, height: 820 })

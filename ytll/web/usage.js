@@ -44,14 +44,14 @@ export function planUsage(providers, ai, syncTranslator) {
   const note = el("p.note")
   const controls = el("div.bar.apart", {}, note, el("div.bar", {}, checked, refresh))
   function remember() {
-    if (lastCheck && !refresh.disabled) handoff = { entries, lastCheck }
+    if (entries.length) handoff = { entries, pending, lastCheck: pending ? Date.now() : lastCheck }
   }
   const section = direct
     ? el("section.usage.stack", {}, el("div.bar.apart", {},
         el("h1", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
     : el("fieldset.usage", {}, el("legend", {}, title), controls, results)
   let entries = []
-  let expiry, lastCheck, draft
+  let expiry, lastCheck, draft, pending
   const warning = el("p.failed", { role: "status", hidden: true })
 
   function limitsFor(method) {
@@ -130,6 +130,14 @@ export function planUsage(providers, ai, syncTranslator) {
     }
   }
 
+  function checking() {
+    results.hidden = false
+    results.setAttribute("aria-busy", "true")
+    checked.textContent = ""
+    refresh.disabled = true
+    refresh.textContent = "確認中…"
+  }
+
   function finish() {
     results.setAttribute("aria-busy", "false")
     const times = entries.map((entry) => entry.data?.checked_at).filter(Boolean)
@@ -141,12 +149,9 @@ export function planUsage(providers, ai, syncTranslator) {
   async function load() {
     if (results.getAttribute("aria-busy") === "true") return
     clearTimeout(expiry)
-    results.hidden = false
-    results.setAttribute("aria-busy", "true")
-    checked.textContent = ""
-    refresh.disabled = true
-    refresh.textContent = "確認中…"
+    checking()
     entries = []
+    render()
     results.replaceChildren()
     try {
       const state = await api("/api/usage")
@@ -161,7 +166,7 @@ export function planUsage(providers, ai, syncTranslator) {
         results.append(el("p", {}, "使用率を確認できる翻訳サービスがこのPCにありません。"))
         return
       }
-      await Promise.all(entries.map(async (entry) => {
+      pending = Promise.all(entries.map(async (entry) => {
         if (entry.data) return
         try {
           entry.data = await api("/api/usage", { provider: entry.name })
@@ -170,11 +175,13 @@ export function planUsage(providers, ai, syncTranslator) {
         }
         if (!signal.aborted) render()
       }))
+      await pending
       if (signal.aborted) return
       expire()
     } catch (error) {
       results.replaceChildren(el("p.failed", {}, error.message))
     } finally {
+      pending = null
       lastCheck = Date.now()
       finish()
       if (!signal.aborted && entries.length) changes.postMessage({ type: "checked", entries, lastCheck })
@@ -192,7 +199,18 @@ export function planUsage(providers, ai, syncTranslator) {
     else expire()
   }, { signal })
   if (!direct && handoff?.entries.length && Date.now() - handoff.lastCheck < maxAge) {
-    restore(handoff)
+    const snapshot = handoff
+    restore(snapshot)
+    // Navigating here does not cancel the individual CLI checks. Keep the
+    // known windows visible and finish the rest without repeating them.
+    if (snapshot.pending) {
+      checking()
+      snapshot.pending.then(() => {
+        if (signal.aborted) return
+        restore(snapshot)
+        changes.postMessage({ type: "checked", entries, lastCheck })
+      })
+    }
   } else render()
   handoff = null
 

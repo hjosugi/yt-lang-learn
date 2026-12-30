@@ -410,7 +410,8 @@ async function showSettings() {
       choices[effort] = draft[effort]
     }
     let changed = Object.keys(choices).some((name) => choices[name] !== settings[name])
-    const state = el("div.stack.tight", { role: "status" }, "利用状況を確認中…")
+    const subject = ["claude", "codex", "auto"].includes(ai) ? "ログイン状態" : "インストール状況"
+    const state = el("div.stack.tight", { role: "status" }, subject + "を確認中…")
     method.after(state, usage.limitsFor(ai))
     const result = el("div", { role: "status" })
     const dirty = el("p", { hidden: !changed }, "未適用　現在の設定は「" + methods[settings.ai] + "」です。")
@@ -445,7 +446,7 @@ async function showSettings() {
     const inspect = async () => {
       test.disabled = true
       result.replaceChildren()
-      state.textContent = "利用状況を確認中…"
+      state.textContent = subject + "を確認中…"
       const { state: checks, last, paused = [], issues = {} } = await api("/api/translation/status", choices)
       if (version !== request || translation.disabled) return
       const labels = { signed_in: "ログイン済み", missing: "未インストール", login: "ログインが必要", installed: "インストール済み", unknown: "ログイン状態を確認できません" }
@@ -474,9 +475,9 @@ async function showSettings() {
       else if (!test.disabled && !paused.length) result.append(el("p.note", {}, "この設定での翻訳は未確認です。"))
     }
     const checkStatus = () => inspect().catch(() => {
-      if (version === request) state.textContent = "利用状況を確認できません。状態を更新してください。"
+      if (version === request) state.textContent = subject + "を確認できません。もう一度お試しください。"
     })
-    const retry = action("状態を更新", checkStatus, false, true)
+    const retry = action(subject + "を更新", checkStatus, false, true)
     translation.append(dirty, result, el("div.bar", {}, test, retry, reset))
     if (ai !== "local") translation.append(
       el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"),
