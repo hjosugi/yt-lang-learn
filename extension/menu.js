@@ -38,6 +38,18 @@ $("font-size").onchange = () => {
   else $("font-size").value = ytllFontSize(settings, state?.playerHeight)
 }
 
+// Return to the live plan view without leaving old balances in duplicate tabs.
+$("usage").onclick = async (event) => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const url = $("usage").href
+  const tabs = await chrome.tabs.query({ currentWindow: true, url: "http://127.0.0.1/*" })
+  const open = tabs.find((item) => item.url === url)
+  if (!open) return chrome.tabs.create({ url })
+  await chrome.tabs.reload(open.id)
+  await chrome.tabs.update(open.id, { active: true })
+}
+
 for (const button of document.querySelectorAll("[data-page]")) {
   button.onclick = () => chrome.tabs.create({ url: `popup.html?tab=${tab.id}#${button.dataset.page}` })
 }
@@ -131,7 +143,7 @@ $("capture").onclick = async () => {
       : names[server.ai] + "　" + (last ? (server.ai === "auto" ? names[last.provider] + " " : "") + date + " 試訳成功" : "試訳は未確認")
   } catch {
     $("method").textContent = "学習用サーバーに接続できません。端末で ytll serve を実行してください。"
-    $("translate").hidden = true
+    $("translate").hidden = $("usage").hidden = true
     $("reconnect").hidden = false
     $("reconnect").onclick = () => location.reload()
   }

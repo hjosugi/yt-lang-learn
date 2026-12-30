@@ -16,6 +16,112 @@ async function screen(page, label) {
   await page.screenshot({ path: path.join(out, "look-" + label + ".png") })
 }
 
+async function checkPlans(web, url, ext) {
+  const context = web.context()
+  let state = "normal"
+  const calls = []
+  await context.route("**/api/usage", (route) => {
+    if (route.request().method() === "GET") {
+      const installed = state === "empty" ? [] : ["claude", "codex"]
+      const ai = state === "soon" ? "local" : state === "full" ? "auto" : ["empty", "off"].includes(state) ? "off" : "codex"
+      return route.fulfill({ json: { translation: { ai }, installed } })
+    }
+    const { provider } = route.request().postDataJSON()
+    calls.push(provider)
+    if (state === "error" || provider === "codex" && state === "normal")
+      return route.fulfill({ json: { error: "使用率を取得できません。ログインを確認してください。" } })
+    const checked_at = Math.floor(Date.now() / 1000)
+    const windows = provider === "codex"
+      ? [{ label: "週間", used: 100, reset: checked_at + 50000 }]
+      : [{ label: "5時間", used: 12, reset: checked_at + (state === "soon" ? 2 : 10000) },
+         { label: "週間", used: 42.5, reset: checked_at + 86400 }]
+    return route.fulfill({ json: { checked_at, windows, plan: provider === "codex" ? "Pro" : "Max" } })
+  })
+  await web.goto(origin + "/#settings")
+  await web.reload()
+  const section = web.locator(".usage")
+  await section.waitFor()
+  assert.deepEqual(calls, [])
+  await web.locator(".jump").getByText("プランの使用率").click()
+  await section.getByText("残り57.5%").waitFor()
+  assert.deepEqual(calls.sort(), ["claude", "codex"])
+  assert.match(await section.innerText(), /12% 使用/)
+  assert.match(await section.innerText(), /ログイン/)
+  assert.doesNotMatch(await section.innerText(), /トークン/)
+  // Switching translation in another tab updates the saved selection without a quota call.
+  const other = await context.newPage()
+  await other.route("**/api/translation/status", (route) => route.fulfill({ json: { state: { codex: "signed_in" } } }))
+  await other.goto(origin + "/#settings/translation")
+  const method = other.locator("#set-ai")
+  await method.selectOption("codex")
+  state = "off"
+  await method.selectOption("off")
+  await section.getByText(/翻訳はオフ/).waitFor()
+  assert.equal(await web.locator("#set-ai").inputValue(), "off")
+  assert.equal(calls.length, 2)
+  // A different draft in this tab must survive a remote change.
+  await web.locator("#set-ai").selectOption("claude")
+  state = "normal"
+  await section.getByRole("button", { name: "使用率を更新" }).click()
+  await section.getByText(/翻訳に設定中/).waitFor()
+  assert.equal(await web.locator("#set-ai").inputValue(), "claude")
+  await web.getByText(/現在の設定は「Codex」/).waitFor()
+  const prior = calls.length
+  state = "full"
+  await other.goto(url)
+  await other.locator(".usage").getByText(/上限に到達/).waitFor()
+  await section.getByText(/上限に到達/).waitFor()
+  assert.equal(calls.length, prior + 2)
+  await other.close()
+  await web.goto(url)
+  await section.getByText(/上限に到達/).waitFor()
+  assert.match(await section.innerText(), /最初に使用/)
+  assert.match(await section.innerText(), /自動切り替え先/)
+  await screen(web, "plans")
+  // A repeat click refreshes this tab, without leaving an old balance next to it.
+  const menu = await context.newPage()
+  await menu.goto(ext + "/menu.html")
+  await Promise.all([web.waitForEvent("load"), menu.getByRole("link", { name: "プランの使用率" }).click()])
+  await section.getByText(/上限に到達/).waitFor()
+  assert.equal(context.pages().filter((page) => page.url() === url).length, 1)
+  await menu.close()
+  const beforeSwitch = calls.length
+  await section.getByRole("link", { name: "翻訳の設定" }).click()
+  await web.locator("#set-ai").waitFor()
+  await section.getByText(/上限に到達/).waitFor()
+  await web.locator("#set-ai").selectOption("codex")
+  await web.getByText(/Codex の週間枠は上限に到達/).waitFor()
+  assert.equal(calls.length, beforeSwitch)
+  await web.goto(url)
+  await section.getByText(/上限に到達/).waitFor()
+  await web.setViewportSize({ width: 320, height: 820 })
+  for (const size of ["100%", "200%"]) {
+    await web.evaluate((size) => document.documentElement.style.fontSize = size, size)
+    assert.ok(await web.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await screen(web, "plans-320-" + size)
+  }
+  await web.evaluate(() => document.documentElement.style.fontSize = "")
+  await web.setViewportSize({ width: 1180, height: 820 })
+  state = "error"
+  await section.getByRole("button", { name: "使用率を更新" }).click()
+  await section.getByRole("button", { name: "もう一度確認" }).waitFor()
+  assert.doesNotMatch(await section.innerText(), /残り|%/)
+  state = "soon"
+  await section.getByRole("button", { name: "もう一度確認" }).click()
+  await section.getByText("残り88%").waitFor()
+  assert.match(await section.innerText(), /端末内翻訳/)
+  assert.doesNotMatch(await section.innerText(), /切り替え先/)
+  await section.getByText(/リセット時刻を過ぎ/).waitFor()
+  assert.equal(await section.getByText("残り88%").count(), 0)
+  await section.getByText("残り57.5%").waitFor()
+  state = "empty"
+  const previous = calls.length
+  await web.reload()
+  await section.getByText(/確認できる翻訳サービスが/).waitFor()
+  assert.equal(calls.length, previous)
+  await context.unroute("**/api/usage")
+}
+
 // The parts of YouTube's page that the extension deals with.
 const sample = fs.readFileSync(path.join(work, "sample.webm")).toString("base64")
 const html = `<!doctype html><html lang="ja" dark><meta charset="utf-8"><title>見本 - YouTube</title>
@@ -321,6 +427,8 @@ async function run() {
     await tab.bringToFront()
     await menu.goto(ext + "/menu.html")
     await menu.locator("#locations").waitFor()
+    const planUrl = await menu.getByRole("link", { name: "プランの使用率" }).getAttribute("href")
+    assert.equal(planUrl, origin + "/#settings/usage")
     await menu.locator("#placement").selectOption("below")
     await menu.locator("#font-size").fill("24")
     await menu.locator("#font-size").press("Tab")
@@ -497,6 +605,7 @@ async function run() {
     assert.ok(await web.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await screen(web, "settings-hermes-320")
     await web.setViewportSize({ width: 1180, height: 820 })
+    await checkPlans(web, planUrl, ext)
     await web.goto(origin + "/#read/" + vid)
     await web.locator(".voice-name", { hasText: "Bob" }).first().waitFor()
     await screen(web, "reader-dark")

@@ -43,7 +43,7 @@ main { container:page / inline-size; display: grid; grid-template-columns: minma
 .phrases > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 16rem; gap: var(--space-2) var(--space-3); padding-block: var(--space-3); align-items: start; }
 .phrases .btn-sm, .jobs .btn { justify-self: start; }
 .jobs > li { display: grid; grid-template-columns: 8rem minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); padding-block: var(--space-3); align-items: start; }
-.jobs .failed, fieldset .failed { color: var(--red-text); font-weight: 600; }
+.jobs .failed, fieldset .failed, .usage .failed { color: var(--red-text); font-weight: 600; }
 
 .lines > li { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; gap: 0 var(--space-3); padding-block: var(--space-2); align-items: start; }
 .lines time { padding-top: .1rem; color: var(--quiet); font-size: var(--text-note); }
@@ -309,6 +309,20 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 .storage #set-git_dir { flex: 1 1 12rem; min-width: 0; }
 .storage .bar { row-gap: var(--space-2); }
 .storage .form-check { cursor: pointer; }
-.jump button { padding: var(--space-1) 0; color: var(--ink); text-decoration: underline; text-underline-offset: .22em; }
+.jump button { background: none; border: 0; padding: var(--space-1) 0; color: var(--ink); text-decoration: underline; text-underline-offset: .22em; }
 .jump button:hover { color: var(--red-text); }
 .send-preview { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: var(--space-2); }
+
+/* A plan can have a different set of windows on each account. */
+.usage { container: usage / inline-size; max-width: 52rem; font-variant-numeric: tabular-nums; }
+.usage h1 { text-wrap: balance; }
+.quota-results > section { border-top: 1px solid var(--line); padding-block-start: var(--space-3); }
+.quota-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr) 16rem; align-items: center; gap: var(--space-2) var(--space-3); }
+.quota-row .note { text-align: end; }
+.quota-meter .bar { gap: var(--space-1) var(--space-2); }
+.track-usage { height: .5rem; margin-block-start: var(--space-1); background: var(--line); border-radius: 1rem; overflow: hidden; }
+.track-usage > div { height: 100%; background: var(--ink); }
+@container usage (width < 46rem) {
+  .quota-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .quota-row .note { text-align: start; }
+}

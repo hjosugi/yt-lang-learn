@@ -37,6 +37,7 @@ from . import (
     timing,
     translations,
     turns,
+    usage,
 )
 from .ai import AIError
 from .archive import Archive
@@ -66,6 +67,7 @@ PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/listen.js": ("listen.js", "text/javascript; charset=utf-8"),
     "/storage.js": ("storage.js", "text/javascript; charset=utf-8"),
+    "/usage.js": ("usage.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/videos.js": ("videos.js", "text/javascript; charset=utf-8"),
@@ -712,6 +714,14 @@ class Handler(BaseHTTPRequestHandler):
     def translator_status(self) -> dict:
         return self.app.preflight.status(self._body())
 
+    def plan_services(self) -> dict:
+        settings = self.store.settings()
+        fields = ("ai", "native", "learning", *models.FIELDS)
+        return {"translation": {name: settings[name] for name in fields}, "installed": usage.installed()}
+
+    def plan_usage(self) -> dict:
+        return usage.read(self._body().get("provider"))
+
     def test_translation(self) -> dict:
         return self.app.preflight.apply(self._body())
 
@@ -807,6 +817,8 @@ ROUTES = tuple(
         ("POST", r"/api/translation/test", Handler.test_translation),
         ("POST", r"/api/models/local", Handler.install_local_model),
         ("GET", r"/api/connections", Handler.connections),
+        ("GET", r"/api/usage", Handler.plan_services),
+        ("POST", r"/api/usage", Handler.plan_usage),
         ("POST", r"/api/git/inspect", Handler.inspect_folder),
         ("POST", r"/api/git/choose", Handler.choose_folder),
         ("POST", r"/api/git/sync", Handler.record_notes),

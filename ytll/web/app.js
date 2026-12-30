@@ -1,4 +1,5 @@
 import { storage } from "./storage.js"
+import { planUsage } from "./usage.js"
 import { practice, showReview, stopSound } from "./listen.js"
 import { showHistory } from "./videos.js"
 import { showPhrases } from "./phrases.js"
@@ -286,6 +287,13 @@ const LANGUAGES = {
 }
 
 async function showSettings() {
+  const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
+  if (location.hash === "#settings/usage") {
+    const usage = planUsage(providers)
+    main.replaceChildren(usage.section)
+    window.scrollTo(0, 0)
+    return usage.load()
+  }
   const [{ settings }, { git, hermes, models, local_installed: installed }] = await Promise.all([
     api("/api/ping"), api("/api/connections"),
   ])
@@ -326,7 +334,7 @@ async function showSettings() {
       el("label.form-check-label", { htmlFor: id }, label, note ? el("span.note", {}, note) : null),
     )
   }
-  const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
+  const usage = planUsage(providers, settings.ai, syncTranslator)
   const supportsLocal = ({ native, learning }) => [native, learning].sort().join(",") === "en,ja"
   const draft = { ...settings }
   const local = el("div.bar", {})
@@ -348,7 +356,22 @@ async function showSettings() {
   const testResult = (last) => el("div.stack.tight", {},
     el("strong", {}, methods[last.provider], " で翻訳できました　", day(last.at)),
     el("p", {}, last.sample, el("br"), last.translation),
-    el("p.note", {}, "適用済みです。動画のタブに戻ると、この設定で新しい字幕を訳します。"))
+    el("p.note", {}, "この設定を適用済みです。"))
+  // A second settings tab may have applied a different translator. Keep this
+  // tab's untested choices, but compare them with the newly saved settings.
+  function syncTranslator(current) {
+    if (translation.disabled) return
+    const changed = Object.keys(current).filter((key) => settings[key] !== current[key])
+    if (!changed.length) return
+    for (const key of changed) {
+      if (draft[key] === settings[key]) draft[key] = current[key]
+      settings[key] = current[key]
+      if (key === "native" || key === "learning") form.elements.namedItem(key).value = current[key]
+    }
+    if (draft.ai === "local" && !supportsLocal(settings)) draft.ai = "off"
+    describeTranslator()
+  }
+
   let request = 0
   function describeTranslator() {
     const version = ++request
@@ -388,7 +411,7 @@ async function showSettings() {
     }
     let changed = Object.keys(choices).some((name) => choices[name] !== settings[name])
     const state = el("div.stack.tight", { role: "status" }, "利用状況を確認中…")
-    method.after(state)
+    method.after(state, usage.limitsFor(ai))
     const result = el("div", { role: "status" })
     const dirty = el("p", { hidden: !changed }, "未適用　現在の設定は「" + methods[settings.ai] + "」です。")
     const reset = action("元に戻す", () => {
@@ -403,6 +426,7 @@ async function showSettings() {
       try {
         const done = await api("/api/translation/test", choices)
         Object.assign(settings, done.settings)
+        usage.select(settings.ai)
         Object.assign(draft, settings)
         state.querySelector(`[data-paused="${done.last.provider}"]`)?.remove()
         result.replaceChildren(testResult(done.last))
@@ -534,6 +558,7 @@ async function showSettings() {
       number("daily", "1日の聞き取り問題数", 10, "1〜10問。"),
     ),
     translation,
+    usage.section,
     group(
       "話者",
       flag(
@@ -610,6 +635,7 @@ async function showSettings() {
       if (name === "asr") adjustAsr()
       if (translator) {
         Object.assign(draft, saved)
+        usage.select(settings.ai)
         if (draft.ai === "local" && !supportsLocal(settings)) draft.ai = "off"
         const focused = field === document.activeElement
         describeTranslator()
@@ -632,6 +658,7 @@ async function showSettings() {
     const title = section.querySelector("legend").textContent.split(" ")[0]
     section.tabIndex = -1
     sections.append(el("button", { type: "button", onclick: () => {
+      if (section === usage.section) usage.load()
       section.focus({ preventScroll: true })
       section.scrollIntoView({ block: "start" })
     } }, section === saving ? "保存・Git" : title))
@@ -667,7 +694,7 @@ async function open() {
   const route = location.hash.match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = location.hash === "#settings/translation" ? "settings" : video
+  const name = ["#settings/translation", "#settings/usage"].includes(location.hash) ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)

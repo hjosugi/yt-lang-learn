@@ -474,3 +474,27 @@ def test_preflight_auto_reports_the_actual_translator(port, monkeypatch):
     assert status == 200 and tried == ["claude", "codex"]
     assert result["last"]["provider"] == "codex"
     assert call(port, "GET", "/api/ping")[1]["translation_check"]["provider"] == "codex"
+
+
+def test_usage_only_queries_requested_provider(port, monkeypatch):
+    from ytll import usage
+
+    calls = []
+
+    def limits(name):
+        calls.append(name)
+        return {"rateLimits": {"primary": {"usedPercent": 22, "windowDurationMins": 10080}}}
+
+    monkeypatch.setattr(usage, "_rpc", limits)
+    monkeypatch.setattr(usage, "installed", lambda: ["codex"])
+    assert call(port, "GET", "/api/usage")[1]["installed"] == ["codex"]
+    assert call(port, "GET", "/usage.js")[0] == 200
+    call(port, "POST", "/api/settings", {"ai": "off"})
+    translation = call(port, "GET", "/api/usage")[1]["translation"]
+    assert translation["ai"] == "off" and "git_dir" not in translation
+    for provider in ("local", "off", "other", None, ["codex"]):
+        assert call(port, "POST", "/api/usage", {"provider": provider})[0] == 400
+    assert calls == []
+    status, result = call(port, "POST", "/api/usage", {"provider": "codex"})
+    assert status == 200 and result["windows"] == [{"label": "週間", "used": 22, "reset": None}]
+    assert calls == ["codex"]

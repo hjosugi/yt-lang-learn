@@ -28,11 +28,10 @@ def environment():
     return {k: v for k, v in os.environ.items() if k not in exclude}
 
 
-def describe(data, at):
+def windows(data, at):
     limits = data.get("allowance") if isinstance(data, dict) else None
     if not isinstance(limits, dict):
-        return UNKNOWN
-    used, resets = [], []
+        return
     for key, label in [("window", "短時間"), ("weekly", "週間")]:
         item = limits.get(key)
         if not isinstance(item, dict):
@@ -42,8 +41,14 @@ def describe(data, at):
             continue
         if type(ms) not in (int, float) or not at * 1000 < ms < (at + 32 * 86400) * 1000:
             continue
+        yield label, percent, ms / 1000
+
+
+def describe(data, at):
+    used, resets = [], []
+    for label, percent, reset in windows(data, at):
         if percent >= 100:
-            resets.append(ms / 1000)
+            resets.append(reset)
             used.append(f"{label}の上限に到達")
         else:
             used.append(f"{label} {percent:g}% 使用")
@@ -60,21 +65,28 @@ def describe(data, at):
     return {"busy": False, "message": "Muse　" + "、".join(used)}
 
 
+def fetch(provider="muse"):
+    if provider not in ("muse", "hermes"):
+        raise ValueError("未対応のサービスです。")
+    with tempfile.TemporaryDirectory(prefix="ytll-usage-") as cwd:
+        done = subprocess.run(
+            [provider, "usage", "--json"],
+            cwd=cwd,
+            env=environment(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+    if done.returncode:
+        if b"401" in (done.stderr or b"") or b"no credential" in (done.stderr or b""):
+            raise PermissionError
+        raise ValueError
+    return json.loads(done.stdout)
+
+
 def check():
     try:
-        with tempfile.TemporaryDirectory(prefix="ytll-usage-") as cwd:
-            done = subprocess.run(
-                ["muse", "usage", "--json"],
-                cwd=cwd,
-                env=environment(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                timeout=8,
-                check=False,
-            )
-        if not done.returncode:
-            return describe(json.loads(done.stdout), time.time())
+        return describe(fetch(), time.time())
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-    return UNKNOWN
+        return UNKNOWN
