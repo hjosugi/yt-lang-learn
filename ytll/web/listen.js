@@ -442,7 +442,7 @@ export async function showReview() {
             "div.bar.apart.under-player",
             {},
             el("a", { href: "#practice/" + current.video_id + "/" + current.start }, "この動画で練習"),
-            el("span.note", {}, current.offline ? "端末に保存済み" : "YouTube"),
+            el("span.note", {}, current.offline ? "このPCの音声" : "YouTube の音声"),
           ),
         )
       side.append(
