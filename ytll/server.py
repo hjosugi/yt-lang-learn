@@ -724,6 +724,7 @@ class Handler(BaseHTTPRequestHandler):
             "items": items,
             "total": items[0]["matches"] if items else 0,
             "summary": self.store.library_summary(),
+            "history_skip": self.store.settings()["history_skip"],
         }
 
     def scenes(self) -> dict:
@@ -892,6 +893,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def save_settings(self) -> dict:
         body = self._body()
+        if body.get("capture_provider") == "openai" and not speech.registered():
+            raise BadRequest("このPCで ytll openai-key を実行してから選んでください。")
         settings = self.store.update_settings(body)
         if "video_drive" in body or "video_keep_days" in body:
             self.app.drive.wake.set()

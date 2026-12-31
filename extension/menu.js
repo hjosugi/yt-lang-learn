@@ -9,6 +9,8 @@ let settings;
 let savedRevision = 0;
 let capturing = false;
 let apiAvailable = false;
+let defaultProvider = "local";
+let override;
 let serverReady = false;
 let busy = false;
 function say(message, error = false) {
@@ -132,12 +134,13 @@ async function refresh() {
     ]);
     if (busy)
         return;
-    if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value))
+    if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value)) {
         say("");
+        override = undefined;
+    }
     if (state?.videoId !== current?.videoId) {
         savedRevision = 0;
         $("recognition").open = false;
-        $("api-choice").checked = false;
         $("recognition-edit").replaceChildren();
     }
     state = current;
@@ -193,28 +196,35 @@ async function refresh() {
 function showApiChoice() {
     if (busy)
         return;
-    $("api-setup").hidden = !serverReady || apiAvailable || capturing || $("audio").hidden;
+    const disconnected = !serverReady || Boolean(state?.offline);
+    const choose = !disconnected && apiAvailable && !capturing && !$("audio").hidden;
+    $("audio-settings").hidden = capturing;
+    $("api-setup").hidden = disconnected || apiAvailable || capturing || $("audio").hidden;
     if ($("api-setup").hidden)
         $("api-setup").open = false;
-    $("use-api").hidden = !apiAvailable || capturing || $("audio").hidden;
-    const disconnected = !serverReady || Boolean(state?.offline);
+    $("use-api").hidden = !choose;
     $("capture").disabled = !capturing && disconnected;
-    $("api-choice").disabled = disconnected;
-    if ($("use-api").hidden || $("api-choice").disabled)
-        $("api-choice").checked = false;
-    $("capture").textContent = capturing ? "取り込みを停止"
-        : $("api-choice").checked ? "OpenAI に送信して開始" : "このタブの音声を取り込む";
-    if (!capturing)
-        $("api-live").hidden = !$("api-choice").checked;
-    if (!capturing)
-        $("recording").textContent = disconnected ? "字幕の接続待ち"
-            : $("api-choice").checked ? "認識先　OpenAI" : "認識先　このPC";
+    $("api-choice").disabled = !choose;
+    $("api-choice").value = choose ? override ?? defaultProvider : "local";
+    $("recording").hidden = choose;
+    if (capturing) {
+        $("capture").textContent = "取り込みを停止";
+        return;
+    }
+    const remote = $("api-choice").value === "openai";
+    $("capture").textContent = remote ? "OpenAI に送信して開始" : "このPCで開始";
+    $("api-live").hidden = !remote;
+    $("recording").textContent = disconnected ? "字幕の接続待ち" : "このPC（Whisper）";
 }
-$("api-choice").onchange = showApiChoice;
+$("api-choice").onchange = () => {
+    override = $("api-choice").value === "openai" ? "openai" : "local";
+    showApiChoice();
+};
 let failure = false;
 let checkConnection;
 $("capture").onclick = async () => {
     failure = false;
+    say("");
     busy = true;
     $("capture").disabled = $("api-choice").disabled = true;
     const stopping = capturing;
@@ -223,7 +233,7 @@ $("capture").onclick = async () => {
         const videoId = state?.videoId ?? "";
         if (!capturing && !videoId)
             return;
-        const useApi = !$("use-api").hidden && $("api-choice").checked;
+        const useApi = !$("use-api").hidden && $("api-choice").value === "openai";
         $("capture").textContent = capturing ? "停止中…" : useApi ? "OpenAI への送信を準備中…" : "準備中…";
         const streamId = capturing ? "" : await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
         starting = false;
@@ -236,7 +246,7 @@ $("capture").onclick = async () => {
     }
     catch (error) {
         failure = true;
-        $("api-choice").checked = false;
+        override = "local";
         say(starting ? "取り込みを開始できませんでした。音声は送信していません。動画のタブで拡張メニューを開き直してください。"
             : error instanceof Error ? error.message : String(error), true);
     }
@@ -262,10 +272,11 @@ $("capture").onclick = async () => {
         $("method").hidden = $("translation").hidden = !result;
         serverReady = Boolean(result);
         apiAvailable = Boolean(result?.speech_api);
+        defaultProvider = result?.settings.capture_provider === "openai" ? "openai" : "local";
         showApiChoice();
         if (!result)
             return;
-        $("api-price").textContent = `音声1時間あたり約${result.speech_hour_usd}米ドル`;
+        $("api-price").textContent = `音声1時間あたり約${result.speech_hour_usd}米ドル。`;
         const { settings: server, translation_check: last, ai: available } = result;
         YtllTheme.set(server.theme);
         const names = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", muse: "Muse Code", local: "端末内翻訳", auto: "自動切り替え" };

@@ -17,7 +17,7 @@
     <div role="tablist" class="switch" aria-label="設定の種類">
       <button type="button" role="tab" id="tab-lines" aria-controls="lines">字幕</button>
       <button type="button" role="tab" id="tab-look" aria-controls="look">見た目</button>
-      <button type="button" role="tab" id="tab-learn" aria-controls="learn">訳と履歴</button>
+      <button type="button" role="tab" id="tab-learn" aria-controls="learn">翻訳と音声</button>
       <button type="button" role="tab" id="tab-video" aria-controls="video">この動画</button>
     </div>
   </header>
@@ -165,10 +165,16 @@
       <p id="translator-note"></p>
       <a href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
     </div>
-    <label class="form-check"><input class="form-check-input" type="checkbox" name="speakers" data-server> 声で話者を聞き分ける <span class="note">音声を一時的に取得し、このPCの中で判定する</span></label>
-    <label class="form-check" id="keep-history" hidden><input class="form-check-input" type="checkbox" name="keep" data-server> <span></span></label>
-    <a href="http://127.0.0.1:4820/#settings/history" target="_blank">履歴に残す言語を選ぶ ↗</a>
-
+    <div class="stack tight">
+      <h2>タブの音声認識</h2>
+      <a href="http://127.0.0.1:4820/#settings/audio" target="_blank">いつも使う認識先を選ぶ</a>
+    </div>
+    <fieldset>
+      <legend>話者</legend>
+      <label class="form-check"><input class="form-check-input" type="checkbox" name="speakers" data-server> 声で話者を聞き分ける
+        <span class="note">音声を一時的に取得し、このPCで判定します。</span>
+      </label>
+    </fieldset>
   </section>
 
   <section id="video" role="tabpanel" aria-labelledby="tab-video" hidden>
@@ -178,7 +184,7 @@
       <button type="button" class="btn btn-outline-secondary" id="read">今の場面の字幕を読む</button>
       <button type="button" class="btn btn-outline-secondary" id="practice">この動画で練習する</button>
       <button type="button" class="btn btn-outline-secondary" id="complete">最後まで字幕を作る</button>
-      <p class="note" id="audio-hint" hidden>再生中の音声を使うときは、動画のタブで拡張メニューを開き、「このタブの音声を取り込む」を押します。</p>
+      <p class="note" id="audio-hint" hidden>再生中の音声を使うときは、拡張メニューの「タブの音声認識」で認識先を確認して開始します。</p>
     </div>
     <h2>キー操作</h2>
     <dl>

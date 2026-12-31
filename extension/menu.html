@@ -27,25 +27,32 @@
     <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率・音声認識の使用量</a>
     <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
   </div>
-  <details id="api-setup" hidden>
-    <summary>OpenAI で認識するには</summary>
-    <p>端末で <code>ytll openai-key</code> を実行し、キーを登録してこのメニューを開き直します。送信は取り込みのたびに選べます（従量課金）。</p>
-  </details>
-  <label class="form-check" id="use-api" hidden>
-    <input type="checkbox" class="form-check-input" id="api-choice" autocomplete="off">
-    今回だけ、このタブの音声を OpenAI に送って認識する
-    <span id="api-price" class="note"></span>
-  </label>
-  <div class="bar apart" id="audio" hidden>
-    <span id="recording" role="status"></span>
-    <button type="button" class="btn btn-outline-secondary" id="capture"></button>
-  </div>
-  <p id="api-live" class="note" hidden>「取り込みを停止」か動画の切り替えまで送信します。字幕を非表示にしても送信は続きます。</p>
+  <section id="audio" class="stack tight" aria-labelledby="audio-title" hidden>
+    <div class="bar apart" id="audio-settings">
+      <h2 id="audio-title">タブの音声認識</h2>
+      <a class="note" href="http://127.0.0.1:4820/#settings/audio" target="_blank">いつも使う認識先を変更</a>
+    </div>
+    <div class="bar apart">
+      <label id="use-api" class="bar" hidden>今回の認識先
+        <select class="form-select" id="api-choice" autocomplete="off">
+          <option value="local">このPC</option>
+          <option value="openai">OpenAI API</option>
+        </select>
+      </label>
+      <span id="recording" role="status"></span>
+      <button type="button" class="btn btn-outline-secondary" id="capture"></button>
+    </div>
+    <p id="api-live" class="note" hidden><span id="api-price"></span> 停止か動画の切り替えまで音声を送ります。字幕を隠しても送信は続きます。</p>
+    <details id="api-setup" hidden>
+      <summary>OpenAI API を使うには</summary>
+      <p>端末で <code>ytll openai-key</code> を実行し、キーを登録してメニューを開き直します。利用は従量課金です。</p>
+    </details>
+  </section>
+  <p id="result" role="status" hidden></p>
   <details id="recognition" hidden>
     <summary>この動画の言語・話者数　<span class="note" id="current-recognition"></span></summary>
     <div id="recognition-edit"></div>
   </details>
-  <p id="result" role="status" hidden></p>
   <fieldset class="stack tight" id="quick">
     <div class="bar apart">
       <label for="placement">字幕の位置</label>

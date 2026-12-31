@@ -279,7 +279,7 @@ async function refresh() {
   if (state.offline) return say("字幕の更新を待っています。サーバーに接続できません。", true)
   const messages = Object.values(state.status.messages ?? {})
   if (!state.count && !state.recording && state.live) {
-    messages.push("ライブ字幕を作るには拡張メニューで「このタブの音声を取り込む」を押してください。")
+    messages.push("ライブ字幕を作るには拡張メニューの「タブの音声認識」で認識先を確認して開始してください。")
   } else if (!state.count && !messages.length) {
     messages.push(state.recording ? "再生中の話し声を待っています。" : "まだ字幕がありません。拡張メニューで音声を取り込めます。")
   }

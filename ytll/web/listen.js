@@ -365,17 +365,16 @@ export async function showReview() {
     return year + "年" + Number(month) + "月" + Number(day) + "日"
   }
   const shortDate = (value) => {
-    if (value === data.yesterday) return "昨日"
     const [year, month, day] = value.split("-")
     return year === String(new Date().getFullYear()) ? Number(month) + "/" + Number(day) : value
   }
   const selector = el("select.form-select", {
     "aria-label": "聞き取りの日付",
     onchange: (event) => { location.hash = "review" + (event.target.value ? "/" + event.target.value : "") },
-  }, el("option", { value: "" }, "今日"),
+  }, el("option", { value: "" }, data.today ? shortDate(data.today) : "今日"),
     ...data.previous.map((value) => el("option", { value, selected: value === date }, shortDate(value))))
   const chooseDate = data.previous.length ? el("div.bar.lesson-date", {},
-    el("label.bar", {}, "出題日", selector), date ? el("a", { href: "#review" }, "今日に戻る") : null) : null
+    el("label.bar", {}, "出題日", selector), date ? el("a", { href: "#review" }, "今日に戻る") : el("span.note", {}, "毎朝4時に更新")) : null
   const group = el("section.stack.practice")
   const side = el("aside")
   const heading = el("h1", { tabIndex: -1 }, date ? "過去の聞き取り" : "今日の聞き取り")

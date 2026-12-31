@@ -31,7 +31,7 @@ function role(ai, provider) {
   return ai === provider ? "翻訳に設定中" : ""
 }
 
-function speechUsage(signal, direct = false) {
+export function speechUsage(signal, direct = false) {
   const area = el("section.stack.tight")
   const duration = (seconds) => {
     if (!seconds) return "0秒"
@@ -44,11 +44,12 @@ function speechUsage(signal, direct = false) {
   const status = el("span.note", {role: "status"})
   const refresh = action("使用量を更新", load, false, true)
   area.append(el("div.bar.apart", {}, el(direct ? "h1" : "h2", {}, "音声認識の使用量"), el("div.bar", {}, status, refresh)), body)
+  if (direct) area.append(el("a", { href: "#settings/audio" }, "いつも使う認識先を変更"))
   const setup = el("summary", {}, "音声認識用の API キーを登録するには")
   area.append(el("details", {}, setup,
     el("p", {}, "このPCの端末で ", el("code", {}, "ytll openai-key"),
       " を実行するとキーを登録・変更できます。登録記録と使用量の確認には ", el("code", {}, "ytll openai-key --status"),
-      " を使います。拡張メニューで「今回だけ」を選んで開始したときだけ、タブの音声を OpenAI に送ります。")))
+      " を使います。拡張メニューで「OpenAI に送信して開始」を押したときだけ、タブの音声を送ります。")))
   let loading = false
   async function load() {
     if (loading || signal.aborted) return
@@ -109,7 +110,6 @@ export function planUsage(providers, ai, syncTranslator) {
         el("h2", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
     : el("fieldset.usage", {}, el("legend", {}, title), controls, results)
   if (direct) section.prepend(speechUsage(signal, true))
-  else section.append(speechUsage(signal))
   let entries = []
   let expiry, lastCheck, draft, pending
   const warning = el("p.failed", { role: "status", hidden: true })

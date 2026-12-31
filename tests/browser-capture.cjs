@@ -24,6 +24,76 @@ async function run() {
       assert.equal(result.error, undefined)
       return result.value
     }
+    // Set a persistent preference through the web page. No recording is in progress.
+    const settings = await context.newPage()
+    await settings.goto("http://127.0.0.1:" + port + "/#settings/audio")
+    const preference = settings.locator("#set-capture_provider")
+    await preference.waitFor()
+    assert.equal(await preference.inputValue(), "local")
+    // Hold two completed writes until the third reply has updated the form.
+    const held = []
+    await settings.route("**/api/settings", async route => {
+      const response = await route.fetch()
+      if ("asr" in route.request().postDataJSON()) return route.fulfill({response})
+      held.push(() => route.fulfill({response}))
+    })
+    const model = settings.locator("#set-asr_model")
+    const recorded = settings.locator("#set-asr")
+    const ahead = settings.locator("#set-asr_ahead_min")
+    await preference.selectOption("openai")
+    await model.selectOption("tiny")
+    for (let i = 0; i < 100 && held.length < 2; i++) await settings.waitForTimeout(25)
+    assert.equal(held.length, 2)
+    await recorded.selectOption("ahead")
+    await ahead.waitFor()
+    for (const release of held.reverse()) await release()
+    await settings.waitForFunction(() =>
+      !document.querySelector("#set-asr_model").disabled && !document.querySelector("#set-capture_provider").disabled)
+    assert.ok(await ahead.isVisible())
+    assert.equal(await settings.locator("#audio-settings .saved-field").innerText(), "録画の字幕作成をオンにしました。")
+    assert.match(await settings.locator("#asr-model-note").innerText(), /tiny/)
+    await settings.unroute("**/api/settings")
+    await recorded.selectOption("off")
+    await settings.getByText("録画の字幕作成をオフにしました。").waitFor()
+    assert.ok(await ahead.isHidden())
+    await settings.reload()
+    await preference.waitFor()
+    assert.equal(await preference.inputValue(), "openai")
+    await settings.route("**/api/settings", route => route.fulfill({
+      status: 500, json: {error: "試験中の書き込み失敗"},
+    }), {times: 1})
+    await preference.selectOption("local")
+    await settings.locator("#audio-settings .failed").waitFor()
+    assert.equal(await preference.inputValue(), "openai")
+    assert.equal(await settings.locator("#audio-settings .saved-field").count(), 0)
+    const menu = await context.newPage()
+    const openMenu = async () => {
+      await menu.goto(new URL("/menu.html", worker.url()).href)
+      await menu.locator('#server-state[data-state="up"]').waitFor()
+      await menu.evaluate(async videoId => {
+        window.currentVideo = videoId
+        chrome.tabs.sendMessage = async () => ({
+          videoId:window.currentVideo, hasVideo:true, status:{messages:{}}, live:true,
+        })
+        await refresh()
+      }, video)
+    }
+    await openMenu()
+    const choice = menu.getByRole("combobox", {name:"今回の認識先"})
+    assert.equal(await choice.inputValue(), "openai")
+    await menu.getByRole("button", {name:"OpenAI に送信して開始"}).waitFor()
+    await choice.selectOption("local")
+    await menu.evaluate(async () => { await refresh(); await checkConnection() })
+    assert.equal(await choice.inputValue(), "local")
+    assert.equal(await menu.locator("#api-live").isHidden(), true)
+    await menu.evaluate(async () => { window.currentVideo = "bb000000000"; await refresh() })
+    assert.equal(await choice.inputValue(), "openai")
+    await menu.evaluate(async () => { apiAvailable = false; showApiChoice() })
+    assert.ok(await choice.isHidden())
+    assert.equal(await menu.locator("#capture").innerText(), "このPCで開始")
+    await menu.close()
+    assert.equal((await call("/api/usage/speech")).today.calls, 0)
+    await settings.close()
     const recorder = await context.newPage()
     await recorder.goto(new URL("/offscreen.html", worker.url()).href)
     const id = await worker.evaluate(() => crypto.randomUUID())

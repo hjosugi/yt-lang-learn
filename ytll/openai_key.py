@@ -41,7 +41,7 @@ def register():
     speech.save_key(key)
     print("保存しました。まだ音声は送信していません。")
     print(
-        "動画の拡張メニューで「今回だけ」を選んで開始します。事前に試す場合は ytll openai-key --test を実行してください。"
+        "拡張メニューの「今回の認識先」で OpenAI API を選べます。事前に試す場合は ytll openai-key --test を実行してください。"
     )
 
 

@@ -160,24 +160,20 @@ function listFonts(fonts) {
 }
 // ---- settings kept by the server ----------------------------------------------------------------
 const PROVIDERS = { claude: "Claude Code", codex: "Codex", muse: "Muse Code", hermes: "Hermes Agent" };
-function language() {
-    const code = state?.status?.lang?.split("-")[0];
-    if (code)
-        return [code, new Intl.DisplayNames("ja", { type: "language" }).of(code) + "の動画"];
-    return ["", ""];
-}
 function showServer() {
     for (const field of form.querySelectorAll("[data-server]"))
         field.disabled = !server;
-    if (!server)
+    if (!server) {
+        $("translator-note").textContent = "サーバーに再接続しています…";
         return;
+    }
     YtllTheme.set(server.theme);
     if (settings.theme !== server.theme)
         change({ theme: server.theme });
     form.elements.namedItem("theme").value = server.theme;
     input("speakers").checked = server.speakers === "on";
     const notes = {
-        local: state?.status?.lang && (language()[0] !== "en" || state.status.target !== "ja")
+        local: state?.status?.lang && (state.status.lang.split("-")[0] !== "en" || state.status.target !== "ja")
             ? "この動画では端末内翻訳が使えません。" : "端末内翻訳（英語から日本語）",
         off: "訳さない", auto: "自動切り替え（Claude Code が使えない場合に Codex）",
     };
@@ -185,11 +181,6 @@ function showServer() {
     $("translator-note").textContent = provider === "local" || provider === "off" || provider === "auto"
         ? notes[provider]
         : [PROVIDERS[provider], server[`${provider}_model`]].filter(Boolean).join("　");
-    const [code, name] = language();
-    $("keep-history").hidden = !state?.videoId || !code || code === "und";
-    $("keep-history").querySelector("span").textContent = name + "を視聴履歴に残す";
-    const rules = server.history_skip.split(",");
-    input("keep").checked = rules.includes("*") === rules.includes(code);
 }
 form.addEventListener("change", async (event) => {
     if (!server || !(event.target instanceof HTMLInputElement))
@@ -197,16 +188,11 @@ form.addEventListener("change", async (event) => {
     const { name, value, checked, dataset } = event.target;
     if (!("server" in dataset))
         return;
-    const skipped = new Set(server.history_skip.split(",").filter(Boolean));
-    if (name === "keep")
-        skipped[checked === skipped.has("*") ? "add" : "delete"](language()[0]);
     const values = {};
     if (name === "theme")
         values.theme = value;
     else if (name === "speakers")
         values.speakers = checked ? "on" : "off";
-    else if (name === "keep")
-        values.history_skip = [...skipped].join(",");
     else
         return;
     try {
@@ -343,13 +329,33 @@ async function showShortcuts() {
     const origin = Number(new URLSearchParams(location.search).get("tab"));
     tab = origin ? await chrome.tabs.get(origin).catch(() => null) : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     await refresh();
-    try {
-        server = (await ytllApi("/api/ping")).settings;
+    let checking = false;
+    let connectionError = "";
+    async function checkSettings() {
+        if (checking)
+            return;
+        checking = true;
+        try {
+            server = (await ytllApi("/api/ping")).settings;
+            if (connectionError) {
+                if ($("status").textContent === connectionError)
+                    say("");
+                if (!$("video").hidden)
+                    reloadRecognition();
+                connectionError = "";
+            }
+        }
+        catch (error) {
+            server = null;
+            connectionError = error instanceof Error ? error.message : String(error);
+            say(connectionError, true);
+        }
+        finally {
+            checking = false;
+            showServer();
+        }
     }
-    catch (error) {
-        report(error);
-    }
-    showServer();
+    await checkSettings();
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area === "local" && changes.settings) {
             settings = ytllSettings(changes.settings.newValue);
@@ -360,14 +366,12 @@ async function showShortcuts() {
         showShortcuts();
         if (!$("video").hidden)
             reloadRecognition();
-        try {
-            server = (await ytllApi("/api/ping")).settings;
-            showServer();
-        }
-        catch (error) {
-            report(error);
-        }
+        await checkSettings();
     });
-    setInterval(refresh, 2000);
+    setInterval(() => {
+        if (!server && !document.hidden)
+            void checkSettings();
+        void refresh();
+    }, 2000);
 })();
 export {};

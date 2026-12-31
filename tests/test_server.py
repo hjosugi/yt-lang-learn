@@ -651,3 +651,25 @@ def test_legacy_audio_and_delivery_id_limits(port):
     assert call(port, "POST", path, bytes(2))[0] == 200
     assert call(port, "POST", path + "&delivery=" + "a" * 36, bytes(32000 * 40))[0] == 200
     assert call(port, "POST", path + "&delivery=" + "b" * 37, bytes(2))[0] == 400
+
+
+def test_default_for_tab_audio_is_not_permission_to_upload(port, monkeypatch, tmp_path):
+    path = "/api/settings"
+    key = "capture_provider"
+    monkeypatch.setattr("ytll.speech.registered", lambda: False)
+    assert call(port, "GET", "/api/ping")[1]["settings"][key] == "local"
+    assert call(port, "POST", path, {key: "openai"})[0] == 400
+    monkeypatch.setattr("ytll.speech.registered", lambda: True)
+    for invalid in [None, True, "auto", "yes", ""]:
+        assert call(port, "POST", path, {key: invalid})[0] == 400
+    assert call(port, "POST", path, {key: "openai"})[1][key] == "openai"
+    with closing(Store(tmp_path / "ytll.db")) as reopened:
+        assert reopened.settings()[key] == "openai"
+        engine = Engine(reopened)
+        assert engine._api_capture is None
+        engine.hear(VIDEO, 0, 1, bytes(32000), "old")
+        assert not engine._next_live().session
+        engine.close()
+    monkeypatch.setattr("ytll.speech.registered", lambda: False)
+    assert call(port, "POST", path, {key: "local"})[1][key] == "local"
+    assert call(port, "GET", "/api/usage/speech")[1]["month"]["calls"] == 0

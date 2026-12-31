@@ -151,6 +151,7 @@ def test_new_day_before_dawn(monkeypatch, store):
     assert fresh["done"] == 0 and fresh["cards"][0]["text"] == cards[0]["text"]
     assert fresh["cards"][0]["key"] != cards[0]["key"]
     today = listening.review_day(store)
+    assert today["today"] == "2026-01-30"
     assert today["previous"] == [today["yesterday"]] == ["2026-01-29"]
     before = store.rows("SELECT * FROM lesson_cards")
     archived = listening.review_day(store, "2026-01-29")

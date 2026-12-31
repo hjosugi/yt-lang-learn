@@ -1,5 +1,5 @@
 import { storage, saveLocations, driveProgress } from "./storage.js"
-import { planUsage, providers, recentUsage, usageLines, usageNote } from "./usage.js"
+import { planUsage, speechUsage, providers, recentUsage, usageLines, usageNote } from "./usage.js"
 import { practice, showReview, stopSound } from "./listen.js"
 import { showHistory } from "./videos.js"
 import { showPhrases } from "./phrases.js"
@@ -336,6 +336,12 @@ const LANGUAGES = {
   hi: "ヒンディー語",
 }
 
+export function languageName(code) {
+  if (code === "zh") return "中国語"
+  if (code === "und") return "言語不明"
+  return LANGUAGES[code] ?? new Intl.DisplayNames("ja", { type: "language" }).of(code)
+}
+
 async function showSettings() {
   if (location.hash === "#settings/usage") {
     const usage = planUsage(providers)
@@ -343,7 +349,7 @@ async function showSettings() {
     window.scrollTo(0, 0)
     return usage.load()
   }
-  const [{ settings, default_folder: fallback, drive_folder: remote }, { git, hermes, models, local_installed: installed }] = await Promise.all([
+  const [{ settings, default_folder: fallback, drive_folder: remote, speech_api, speech_hour_usd }, { git, hermes, models, local_installed: installed }] = await Promise.all([
     api("/api/ping"), api("/api/connections"),
   ])
   const field = (name, label, control, note) => {
@@ -475,7 +481,7 @@ async function showSettings() {
       result.replaceChildren("見本の字幕を翻訳しています…")
       try {
         const done = await api("/api/translation/test", choices)
-        Object.assign(settings, done.settings)
+        for (const key of Object.keys(choices)) settings[key] = done.settings[key]
         usage.select(settings.ai)
         Object.assign(draft, settings)
         state.querySelector(`[data-paused="${done.last.provider}"]`)?.remove()
@@ -551,8 +557,6 @@ async function showSettings() {
   const languages = [
     ...new Set([...Object.keys(LANGUAGES).map((code) => code.split("-")[0]), ...skipped]),
   ].filter((code) => code && code !== "und")
-  const languageName = (code) =>
-    code === "zh" ? "中国語" : (LANGUAGES[code] ?? new Intl.DisplayNames("ja", { type: "language" }).of(code))
   const history = el(
     "div.languages",
     {},
@@ -563,6 +567,7 @@ async function showSettings() {
     }),
   )
   const boxes = [...history.querySelectorAll("input")]
+  const historyNote = el("p.note")
   const count = el("span.note", { role: "status" })
   const historyControls = el("div.bar", {},
     ...[true, false].map((checked) => el("button.btn.btn-sm.btn-outline-secondary", {
@@ -575,7 +580,10 @@ async function showSettings() {
   )
   function countSelected() {
     const selected = boxes.filter((box) => box.checked).length
+    count.classList.remove("failed")
     count.textContent = `${selected} / ${boxes.length} 選択中`
+    historyNote.textContent = (selected ? "選んだ言語の動画を今後の視聴履歴に残します。" : "今後はどの言語の動画も履歴に残しません。")
+      + "字幕は引き続き表示され、過去の履歴は残ります。"
   }
   countSelected()
   async function saveHistory(bulk = false) {
@@ -592,11 +600,38 @@ async function showSettings() {
     } catch (error) {
       for (const box of boxes) box.checked = keeps(box.dataset.language)
       countSelected()
-      say(error.message, true)
+      count.classList.add("failed")
+      count.textContent += "　保存できませんでした。" + error.message
     } finally {
       for (const control of controls) control.disabled = false
     }
   }
+  const provider = pick("capture_provider", "タブ音声の認識先",
+    { local: "このPC（Whisper）", openai: "OpenAI API（従量課金）" },
+    speech_api
+      ? `いつも使う認識先です。取り込みのたびに変更できます。OpenAI は音声1時間あたり約${speech_hour_usd}米ドル。「OpenAI に送信して開始」を押すまで音声は送りません。`
+      : el("span", {}, "OpenAI を使うには端末で ", el("code", {}, "ytll openai-key"), " を実行し、ページを再読み込みしてください。登録まではこのPCで認識します。"))
+  provider.querySelector('[value="openai"]').disabled = !speech_api
+  if (!settings.capture_provider) {
+    provider.querySelector("select").disabled = true
+    provider.querySelector(".note").textContent = "認識先を保存するにはサーバーを更新してください。"
+  }
+  const audio = group("音声認識", provider,
+    pick("asr_model", "このPCでの精度と速さ", {
+      auto: "自動",
+      small: "精度優先",
+      base: "速さ優先",
+      tiny: "最軽量",
+    }, el("span", {id: "asr-model-note"})),
+    pick(
+      "asr",
+      "字幕のない録画",
+      { ahead: "このPCで全編の字幕を作る", off: "自動で作らない" },
+      "録画をこのPCで認識し、処理後に音声を削除します。",
+    ),
+    number("asr_ahead_min", "優先して認識する範囲（分）", 60, "1〜60分。再生位置と一緒に範囲も先へ進みます。その後、残りを処理します。"),
+    speechUsage(onPage().signal))
+  audio.id = "audio-settings"
   const saving = storage(settings, git, flag)
   const destinations = saveLocations(settings, fallback, remote)
   const form = el(
@@ -616,6 +651,7 @@ async function showSettings() {
     ),
     translation,
     usage.section,
+    audio,
     group(
       "話者",
       flag(
@@ -630,30 +666,9 @@ async function showSettings() {
     ),
     group(
       "視聴履歴に残す動画の言語",
+      historyNote,
       historyControls,
       history,
-      el("p.note", {}, "外した言語の動画は、これから見ても履歴に残りません。すでにある履歴は消えません。"),
-    ),
-    group(
-      "字幕のない動画",
-      pick(
-        "asr",
-        "録画の音声認識",
-        { ahead: "全編の字幕を作る", off: "使わない" },
-        "録画をこのPCで認識し、処理後に音声を削除します。",
-      ),
-      pick("asr_model", "精度と速さ", {
-        auto: "自動",
-        small: "精度優先",
-        base: "速さ優先",
-        tiny: "最軽量",
-      }, el("span", {id: "asr-model-note"})),
-      number("asr_ahead_min", "優先して認識する範囲（分）", 60, "再生が進むと優先範囲も先に進みます。その後、残りの字幕を作ります。"),
-      el("details", {}, el("summary", {}, "配信・タブの音声取り込みと OpenAI API の設定"),
-        el("p", {}, "タブの音声取り込みに時間制限はありません。通常はこのPCで認識します。先読みは録画用です。「精度と速さ」はこのPCで認識するときに使います。"),
-        el("p", {}, "OpenAI を使う場合は、このPCの端末で ", el("code", {}, "ytll openai-key"),
-          " を実行してキーを登録します。動画の拡張メニューで「今回だけ」にチェックを入れてから開始してください。停止か動画の切り替えまで音声を送信します。"),
-        el("a", { href: "#settings/usage" }, "音声認識の使用量と推定料金を見る")),
     ),
     destinations,
     saving,
@@ -673,6 +688,7 @@ async function showSettings() {
       el("p.note", {}, "字幕を翻訳する場合は「翻訳方法」で Hermes Agent を選びます。チャットへの接続は不要です。"),
     ),
   )
+  let lastAudioField
   form.addEventListener("change", async (event) => {
     const field = event.target
     if (saving.contains(field) || destinations.contains(field) || !field.reportValidity()) return
@@ -690,9 +706,20 @@ async function showSettings() {
     const translator = language || name === "ai"
     if (language && settings.ai === "local" && !supportsLocal({ ...settings, ...values })) values.ai = "off"
     if (translator) translation.disabled = true
+    const audioField = audio.contains(field)
+    const feedback = audioField && el("p.note", { role: "status" }, "保存中…")
+    if (audioField) {
+      lastAudioField = field
+      field.disabled = true
+      audio.querySelector(".saved-field")?.remove()
+      field.parentElement.querySelector(".failed")?.remove()
+      field.parentElement.append(feedback)
+    }
     try {
       const saved = await api("/api/settings", values)
-      Object.assign(settings, saved)
+      if (name === "capture_provider" && saved[name] !== value) throw new Error("認識先を保存できませんでした。サーバーの版を確認してください。")
+      // Other fields can finish saving in the opposite order. Their snapshots may be stale.
+      for (const key of Object.keys(values)) settings[key] = saved[key]
       if (field.type !== "checkbox") field.value = saved[name]
       if (name === "theme") YtllTheme.set(saved.theme)
       if (name === "asr" || name === "asr_model") adjustAsr()
@@ -708,38 +735,48 @@ async function showSettings() {
       }
       const label = form.querySelector('label[for="' + field.id + '"]')?.firstChild?.textContent
       const container = field.closest("fieldset")
-      if (container) {
+      if (audioField) feedback.remove()
+      if (container && (!audioField || field === lastAudioField)) {
         const saved = container.querySelector(".saved-field") || el("p.note.saved-field", { role: "status" })
-        container.append(saved)
+        const target = audioField ? field.parentElement : container
+        target.append(saved)
         saved.textContent = language && values.ai === "off"
           ? "この言語では端末内翻訳が使えないため、翻訳をオフにしました。"
+          : name === "asr" ? (settings.asr === "off" ? "録画の字幕作成をオフにしました。" : "録画の字幕作成をオンにしました。")
           : (label || "変更した項目") + "を保存しました。"
       }
     } catch (error) {
       if (field.type === "checkbox") field.checked = settings[name] === "on"
       else field.value = settings[name]
-      say(error.message, true)
+      if (audioField) {
+        feedback.classList.add("failed")
+        feedback.textContent = "保存を確認できませんでした。" + error.message
+      } else say(error.message, true)
     } finally {
       if (translator) translation.disabled = false
+      if (audioField) field.disabled = false
     }
   })
   form.addEventListener("submit", (event) => event.preventDefault())
   const adjustAsr = () => {
     form.querySelector("#asr-model-note").textContent = {
-      auto: "再生に追いつくまでは速さを、余裕があるときは精度を優先します。",
+      auto: "タブの音声には base を使います。録画では先読みに余裕があると small に切り替えます。",
       small: "時間をかけて、聞き間違いを減らします（small）。",
       base: "処理を速めて、字幕が出るまでの待ち時間を短くします（base）。",
       tiny: "PCの負荷を抑えます。聞き間違いが増えることがあります（tiny）。",
     }[settings.asr_model]
     form.elements.namedItem("asr").closest(".field").querySelector(".note").hidden = settings.asr === "off"
-    for (const name of ["asr_model", "asr_ahead_min"])
-      form.elements.namedItem(name).closest(".field").hidden = settings.asr === "off"
+    form.elements.namedItem("asr_ahead_min").closest(".field").hidden = settings.asr === "off"
   }
   adjustAsr()
   main.replaceChildren(el("h1", {}, "設定"), form)
-  if (["#settings/translation", "#settings/storage", "#settings/history"].includes(location.hash)) {
-    const target = location.hash === "#settings/storage" ? destinations
-      : location.hash === "#settings/history" ? historyControls.closest("fieldset") : translation
+  const target = {
+    "#settings/translation": translation,
+    "#settings/storage": destinations,
+    "#settings/history": historyControls.closest("fieldset"),
+    "#settings/audio": audio,
+  }[location.hash]
+  if (target) {
     target.tabIndex = -1
     target.focus({ preventScroll: true })
     target.scrollIntoView({ block: "start", behavior: "instant" })
@@ -765,7 +802,7 @@ export async function open() {
   const route = location.hash.split("?")[0].match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = ["#settings/translation", "#settings/usage", "#settings/storage", "#settings/history"].includes(location.hash) ? "settings" : video
+  const name = ["#settings/translation", "#settings/usage", "#settings/storage", "#settings/history", "#settings/audio"].includes(location.hash) ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)

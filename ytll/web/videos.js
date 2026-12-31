@@ -1,5 +1,5 @@
 // The list of videos, and everything that can be done to one of them.
-import { action, api, readList, choice, clock, el, link, main, modal, onPage, open, say, switcher, watch } from "./app.js"
+import { action, api, readList, choice, clock, el, languageName, link, main, modal, onPage, open, say, switcher, watch } from "./app.js"
 import { icon } from "./player.js"
 import { destination } from "./storage.js"
 import { sceneSearch } from "./scenes.js"
@@ -110,7 +110,16 @@ export async function showHistory() {
     current.scope = key
     return load(0)
   })
-  function draw({ items, summary, total }) {
+  const policy = el("p.note", { hidden: true, role: "status" })
+  function draw({ items, summary, total, history_skip = "" }) {
+    policy.hidden = !history_skip
+    if (history_skip) {
+      const only = history_skip.startsWith("*")
+      const codes = history_skip.split(",").filter(code => code !== "*")
+      const names = codes.length > 3 ? codes.length + "言語" : codes.map(languageName).join("・")
+      policy.textContent = !codes.length ? "新しい視聴履歴は記録しません。"
+        : only ? `今後は${names}の動画だけを記録します。` : `今後は${names}の動画を記録しません。`
+    }
     stats.hidden = filters.hidden = update.hidden = !summary.videos
     const all = [
       "動画 " + quantity(summary.videos) + "本",
@@ -238,10 +247,12 @@ export async function showHistory() {
         el(
           "div.bar",
           {},
+          el("a", { href: "#settings/history" }, "履歴に残す言語を選ぶ"),
           update,
           action("動画を追加", () => addVideos(() => load(0)), true),
         ),
       ),
+      policy,
       stats,
     ),
     filters,

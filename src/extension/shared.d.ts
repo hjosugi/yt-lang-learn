@@ -75,7 +75,7 @@ type ServerSettings = {
   theme: string
   ai: Translator | "off"
   speakers: "on" | "off"
-  history_skip: string
+  capture_provider: "local" | "openai"
 } & Partial<Record<`${Translator}_model`, string>>
 
 interface ServerDetails extends LocalServer {

@@ -608,6 +608,7 @@ def review_day(store: Store, date: str | None = None) -> dict:
         for row in store.rows("SELECT DISTINCT day FROM lesson_cards WHERE day < ? ORDER BY day DESC", today)
     }
     dates = {
+        "today": datetime.fromtimestamp(today).date().isoformat(),
         "previous": list(days),
         "yesterday": (datetime.fromtimestamp(today).date() - timedelta(days=1)).isoformat(),
     }

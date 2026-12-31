@@ -146,6 +146,7 @@ DEFAULTS = {
     "asr": "ahead",  # ahead | off: prioritize the playhead, then finish missing captions
     "asr_model": "auto",  # auto | tiny | base | small
     "asr_ahead_min": 5,
+    "capture_provider": "local",  # preselection only, never starts a capture
     "level": "中級",
     "ai_quality": "high",  # fast | high | best: which model an agent uses
     "speakers": "on",  # tell voices apart on this machine
@@ -165,6 +166,7 @@ DEFAULTS = {
 CHOICES = {
     "ai": {"local", "muse", "auto", "claude", "codex", "hermes", "off"},
     "asr": {"ahead", "off"},
+    "capture_provider": {"local", "openai"},
     "takeout": {"on", "off"},
     "asr_model": {"auto", "tiny", "base", "small"},
     "ai_quality": set(quality.LEVELS),
