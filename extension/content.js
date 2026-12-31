@@ -169,7 +169,7 @@
     move.className = "tool move"
     const fold = ytllIconButton("字幕をたたむ", "fold")
     fold.className = "tool fold"
-    const bookmark = ytllIconButton("フレーズに保存（Alt + Shift + P）", "bookmark")
+    const bookmark = ytllIconButton("フレーズに保存", "bookmark")
     const listen = ytllIconButton("今日の聞き取りに残す（Alt + M）", "listen")
     const label = document.createElement("span")
     label.textContent = "フレーズに保存"
@@ -602,7 +602,7 @@
     if (ui.label.textContent === label) return
     ui.label.textContent = label
     ui.bookmark.classList.toggle("saved", saved)
-    ui.bookmark.title = label + "（Alt + Shift + P）"
+    ui.bookmark.title = label
     ui.bookmark.setAttribute("aria-label", ui.bookmark.title)
   }
 

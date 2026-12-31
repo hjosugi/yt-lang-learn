@@ -272,7 +272,19 @@ for (const [index, each] of tabs.entries()) {
   })
 }
 
+async function showShortcuts() {
+  const commands = await chrome.commands.getAll().catch(() => null)
+  let missing = false
+  for (const key of document.querySelectorAll("[data-command]")) {
+    const command = commands?.find((item) => item.name === key.dataset.command)
+    key.textContent = command ? command.shortcut || "未設定" : "確認できません"
+    if (command && !command.shortcut) missing = true
+  }
+  $("shortcut-help").hidden = !missing
+}
+
 ;(async () => {
+  showShortcuts()
   const preferred = $("tab-" + location.hash.slice(1)) ?? $(localStorage.getItem("ytll-popup"))
   openTab(tabs.includes(preferred) ? preferred : $("tab-look"))
   chrome.runtime.sendMessage({ to: "worker", type: "sync" }).catch(() => {})
@@ -295,6 +307,7 @@ for (const [index, each] of tabs.entries()) {
     }
   })
   window.addEventListener("focus", async () => {
+    showShortcuts()
     try {
       server = (await ytllApi("/api/ping")).settings
       showServer()

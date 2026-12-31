@@ -485,6 +485,11 @@ async function run() {
     await popup.goto(ext + "/popup.html")
     const press = (selector) => popup.locator(selector).dispatchEvent("click")
     await popup.waitForFunction(() => !document.querySelector("[name=speakers]").disabled)
+    const commands = await worker.evaluate(() => chrome.commands.getAll())
+    for (const name of ["save-phrase", "toggle-subtitles"]) {
+      const hint = commands.find((cmd) => cmd.name === name).shortcut || "未設定"
+      await popup.locator('[data-command="' + name + '"]', { hasText: hint }).waitFor({ state: "attached" })
+    }
     const count = await popup.locator("#fonts option").count()
     assert.ok(count > 0, "fonts of this computer")
     assert.equal(await popup.locator("[name=target]").isChecked(), true)
