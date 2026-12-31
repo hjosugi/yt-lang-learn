@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import socket
 import threading
 import time
 from contextlib import closing
@@ -596,8 +597,10 @@ def test_recognition_per_video_survives_restart_and_rejects_invalid_input(port, 
         assert call(port, "POST", path, {"fixed_lang": "ja", "speaker_count": bad})[0] == 400
     for bad in [None, "zz", [], 1]:
         assert call(port, "POST", path, {"fixed_lang": bad})[0] == 400
-    assert call(port, "GET", path)[1]["fixed_lang"] == ""
-    assert call(port, "POST", path, {"fixed_lang": "en", "speaker_count": 2})[1]["rebuilding"]
+    before = call(port, "GET", path)[1]
+    assert before["fixed_lang"] == ""
+    saved = call(port, "POST", path, {"fixed_lang": "en", "speaker_count": 2})[1]
+    assert saved["rebuilding"] and saved["rev"] > before["rev"]
     assert not call(port, "POST", path, {"fixed_lang": "en"})[1]["rebuilding"]
     with closing(Store(tmp_path / "ytll.db")) as reopened:
         assert reopened.video(VIDEO)["fixed_lang"] == "en" and reopened.video(VIDEO)["speaker_count"] == 2
@@ -619,3 +622,32 @@ def test_speech_consent_is_extension_only_and_not_a_saved_setting(port, monkeypa
     assert call(port, "POST", path, {**body, "start": False}, headers)[0] == 200
     assert call(port, "GET", "/api/usage/speech")[1]["month"]["calls"] == 0
     assert call(port, "GET", "/api/ping")[1]["speech_api"] is True
+
+
+@pytest.mark.parametrize("bad_audio", [b"", b"x", b"\x01\x00\x02"])
+def test_incomplete_pcm_is_not_queued(port, bad_audio):
+    status, _ = call(port, "POST", f"/api/videos/{VIDEO}/audio?start=0", bad_audio)
+    assert status == 400
+
+
+def test_truncated_body_on_client_disconnect_does_not_queue_partial_audio(port, monkeypatch):
+    received = []
+    monkeypatch.setattr(Engine, "hear", lambda *args: received.append(args))
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+        client.request(
+            "POST",
+            f"/api/videos/{VIDEO}/audio?start=0",
+            bytes(32000),
+            {"X-YTLL": "1", "Content-Length": "64000"},
+        )
+        client.sock.shutdown(socket.SHUT_WR)
+        with pytest.raises(http.client.RemoteDisconnected):
+            client.getresponse()
+    assert not received
+
+
+def test_legacy_audio_and_delivery_id_limits(port):
+    path = f"/api/videos/{VIDEO}/audio?start=0"
+    assert call(port, "POST", path, bytes(2))[0] == 200
+    assert call(port, "POST", path + "&delivery=" + "a" * 36, bytes(32000 * 40))[0] == 200
+    assert call(port, "POST", path + "&delivery=" + "b" * 37, bytes(2))[0] == 400

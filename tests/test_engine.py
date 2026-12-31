@@ -203,7 +203,7 @@ def test_archive_download_does_not_block_the_live_tab(engine, store, monkeypatch
         return False
 
     monkeypatch.setattr(engine, "_listen_ahead", download)
-    monkeypatch.setattr(engine, "listen_live", lambda *args: received.set())
+    monkeypatch.setattr(engine, "_process_live", lambda *args: received.set())
     engine.start()
     try:
         assert downloading.wait(3)
@@ -619,9 +619,9 @@ def test_captured_audio_prioritises_the_live_edge_and_catches_up_without_loss(st
         engine.hear(VIDEO, n * 4000, 1.0, bytes([n]) * 128000)
     blocks = []
     while packet := engine._next_live():
-        vid, start, rate, pcm, epoch, _ = packet
-        assert vid == VIDEO and rate == 1 and epoch == 0 and len(pcm) <= 16 * 32000
-        blocks.append((start, pcm))
+        assert packet.video_id == VIDEO and packet.rate == 1 and packet.epoch == 0
+        assert len(packet.pcm) <= 16 * 32000
+        blocks.append((packet.start, packet.pcm))
     assert blocks[0][0] == 104000 and blocks[1][0] == 0 and len(blocks) == 8
     assert b"".join(block for _, block in sorted(blocks)) == b"".join(bytes([i]) * 128000 for i in range(30))
 
@@ -634,8 +634,7 @@ def test_live_queue_keeps_seeks_silence_rates_and_language_boundaries(store, eng
     engine.hear(VIDEO, 11000, 1, b"\0" * 32000)
     packets = []
     while packet := engine._next_live():
-        _, start, rate, pcm, epoch, _ = packet
-        packets.append((start, rate, len(pcm), epoch))
+        packets.append((packet.start, packet.rate, len(packet.pcm), packet.epoch))
     assert sorted(packets) == [
         (1000, 1, 32000, 0),
         (3000, 1, 32000, 0),
@@ -651,14 +650,14 @@ def test_live_queue_warning_clears_on_recovery(store, engine):
         engine.hear(VIDEO, n * 1000, 1, b"\0" * 32000)
     assert "飛ばしました" in engine.status[VIDEO]["backlog"]
     assert len(engine._audio) == 90
-    engine.listen_live = lambda *args: None
+    engine._process_live = lambda *args: None
     engine._pause = engine.stop.set
     engine._live_loop()
     assert not engine._audio and "backlog" not in engine.status[VIDEO]
 
 
 def test_opted_in_audio_only_for_this_capture(store, engine, monkeypatch):
-    from ytll import speech
+    from ytll import speech, speech_usage
 
     store.touch_video(VIDEO)
     store.set_video(VIDEO, live="is_live")
@@ -692,4 +691,4 @@ def test_opted_in_audio_only_for_this_capture(store, engine, monkeypatch):
     engine._pause = engine.stop.set
     engine._live_loop()
     assert engine.listener.calls == 6 and len(sent) == 2
-    assert speech.usage(store)["today"]["local_seconds"] == 24
+    assert speech_usage.usage(store)["today"]["local_seconds"] == 24

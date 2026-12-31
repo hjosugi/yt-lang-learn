@@ -37,6 +37,7 @@ from . import (
     search,
     speakers,
     speech,
+    speech_usage,
     textindex,
     timing,
     translations,
@@ -46,6 +47,7 @@ from . import (
 )
 from .ai import AIError
 from .archive import Archive
+from .asr import PCM_BYTES_PER_SECOND, SAMPLE_BYTES
 from .db import Store, now
 from .engine import Engine
 from .export import TEXT_FORMATS, default_folder, make_video, safe_name, save_subtitles
@@ -56,7 +58,7 @@ from .youtube import warm as warm_youtube
 HOST, PORT = "127.0.0.1", 4820
 EXTENSION = "chrome-extension://elkcooikkihlebjenpklclfkbahikdkh"  # fixed by "key" in extension/manifest.json
 MAX_JSON = 256 * 1024
-MAX_AUDIO = 16000 * 2 * 40  # 40 seconds
+MAX_AUDIO = PCM_BYTES_PER_SECOND * 40  # 40 seconds
 PAGES = {
     "/icon.png": ("icons/32.png", "image/png"),
     "/bootstrap.min.css": ("bootstrap.min.css", "text/css; charset=utf-8"),
@@ -281,7 +283,11 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("Content-Length が不正です") from error
         if not 0 <= length <= limit:
             raise BadRequest("送られたデータが大きすぎます")
-        return self.rfile.read(length)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            # EOF before Content-Length. Close without acknowledging a partial upload.
+            raise ConnectionError("送信中に接続が切れました。")
+        return data
 
     def _body(self) -> dict:
         try:
@@ -313,7 +319,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             **self.health(),
             "speech_api": speech.registered(),
-            "speech_hour_usd": round(60 * speech.USD_PER_MINUTE, 4),
+            "speech_hour_usd": speech_usage.cost(3600),
             "settings": settings,
             "default_folder": str(default_folder()),
             "drive_folder": drive.DESTINATION,
@@ -378,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             **{
                 k: found[k]
-                for k in ("lang", "automatic_lang", "fixed_lang", "speaker_count", "live", "source")
+                for k in ("rev", "lang", "automatic_lang", "fixed_lang", "speaker_count", "live", "source")
             },
             "languages": list(ai.NAMES),
             "limit": speakers.LIMIT,
@@ -573,7 +579,13 @@ class Handler(BaseHTTPRequestHandler):
         if start < 0 or not 0.25 <= rate <= 4:
             raise BadRequest("start か rate が範囲外です")
         session = self.query.get("session", "") if self.headers.get("Origin") == EXTENSION else ""
-        self.engine.hear(video, start, rate, self._read(MAX_AUDIO), session)
+        pcm = self._read(MAX_AUDIO)
+        if not pcm or len(pcm) % SAMPLE_BYTES:
+            raise BadRequest("音声データが空か、途中で切れています。")
+        delivery = self.query.get("delivery", "")
+        if delivery and not re.fullmatch(r"[a-f0-9-]{36}", delivery):
+            raise BadRequest("音声の送信番号が不正です。")
+        self.engine.hear(video, start, rate, pcm, session, delivery)
         return {"ok": True}
 
     def complete(self, video: str) -> dict:
@@ -837,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"translation": {name: settings[name] for name in fields}, "installed": usage.installed()}
 
     def speech_usage(self) -> dict:
-        return {**speech.usage(self.store), "registered": speech.registered()}
+        return {**speech_usage.usage(self.store), "registered": speech.registered()}
 
     def plan_usage(self) -> dict:
         return usage.read(self._body().get("provider"))

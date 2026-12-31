@@ -22,6 +22,7 @@ function $<K extends MenuId>(id: K) {
 let tab: chrome.tabs.Tab & { id: number }
 let state: PlayingTab | null
 let settings: MenuSettings
+let savedRevision = 0
 let capturing = false
 let apiAvailable = false
 let serverReady = false
@@ -123,6 +124,7 @@ $("recognition").ontoggle = () => {
     }
   }
   YtllRecognition.edit($("recognition-edit"), state.videoId, request, (video, result) => {
+    savedRevision = video.rev ?? 0
     $("current-recognition").textContent = YtllRecognition.summary(video)
     $("recognition").open = false
     $("recognition-edit").replaceChildren()
@@ -148,13 +150,17 @@ async function refresh() {
   if (busy) return
   if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value)) say("")
   if (state?.videoId !== current?.videoId) {
+    savedRevision = 0
     $("recognition").open = false
     $("api-choice").checked = false
     $("recognition-edit").replaceChildren()
   }
   state = current
   $("recognition").hidden = !state?.hasVideo
-  if (!$("recognition").open) $("current-recognition").textContent = YtllRecognition.summary(state?.status)
+  // The tab polls independently and may still report the settings from before a save.
+  if (!$("recognition").open && (state?.status?.rev ?? 0) >= savedRevision) {
+    $("current-recognition").textContent = YtllRecognition.summary(state?.status)
+  }
   capturing = Boolean(capture?.value)
   $("audio").hidden = !capturing && !ytllNeedsAudio(state)
   showApiChoice()

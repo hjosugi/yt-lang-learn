@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, launch, muse, speech
+from . import __version__, launch, muse, openai_key
 from .env import load_env
 
 UNIT = """[Unit]
@@ -424,7 +424,7 @@ def cmd_service(args) -> None:
 
 
 COMMANDS = {
-    "openai-key": speech.command,
+    "openai-key": openai_key.command,
     "timings":cmd_timings,
     "open":launch.study_browser, "study":muse.study, "mcp":cmd_mcp, "serve": cmd_serve, "prepare": cmd_prepare, "sub": cmd_sub, "video": cmd_video, "repack": cmd_repack, "phrases": cmd_phrases,
     "coach":cmd_coach, "polish":cmd_polish, "muse": muse.command, "model": cmd_model, "import-history": cmd_import,

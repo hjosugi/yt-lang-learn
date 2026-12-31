@@ -682,8 +682,20 @@ async function run() {
     await lang.selectOption("en")
     await countField.selectOption("2")
     await menu.getByRole("button", {name:"この動画に適用"}).click()
-    await menu.locator("#current-recognition", {hasText:"英語に固定・2人"}).waitFor()
+    await menu.locator("#recognition:not([open]) #current-recognition", {hasText:"英語に固定・2人"}).waitFor()
     assert.equal(await lang.isVisible(), false)
+    // A tab that has not polled since the save must not undo the confirmation.
+    await menu.evaluate(async () => {
+      const original = chrome.tabs.sendMessage
+      try {
+        chrome.tabs.sendMessage = async (...args) => {
+          const current = await original.apply(chrome.tabs, args)
+          return {...current, status:{...current.status, rev:0, fixed_lang:"", speaker_count:0}}
+        }
+        await refresh()
+      } finally { chrome.tabs.sendMessage = original }
+    })
+    assert.equal(await menu.locator("#current-recognition").innerText(), "英語に固定・2人")
     await change.click()
     await menu.locator("#recognition-edit select").first().waitFor()
     assert.doesNotMatch(await menu.locator("#result").textContent(), /適用しました/)
@@ -692,7 +704,7 @@ async function run() {
     await countField.selectOption("0")
     await lang.selectOption("")
     await menu.getByRole("button", {name:"この動画に適用"}).click()
-    await menu.locator("#current-recognition", {hasText:"英語（自動）"}).waitFor()
+    await menu.locator("#recognition:not([open]) #current-recognition", {hasText:"英語（自動）"}).waitFor()
     assert.equal(await lang.isVisible(), false)
     await menu.locator("#placement").selectOption("below")
     await menu.locator("#font-size").fill("24")

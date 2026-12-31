@@ -63,7 +63,9 @@ function send() {
     for (const sample of block) pcm[at++] = Math.max(-1, Math.min(1, sample)) * 32767
   }
   const query = `start=${Math.max(0, Math.round(done.start))}&rate=${done.rate}`
-  return deliver(videoId, query + (session ? "&session=" + session : ""), pcm)
+  // Create this once per piece, never once per network attempt.
+  const delivery = crypto.randomUUID()
+  return deliver(videoId, query + "&delivery=" + delivery + (session ? "&session=" + session : ""), pcm)
 }
 
 // A short server interruption should not lose the utterance. Retries keep

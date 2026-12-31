@@ -9,10 +9,11 @@ from collections import deque
 from dataclasses import dataclass, replace
 
 from . import ai as ai_module
-from . import localmt, quality, speakers, speech, timing, turns
+from . import localmt, quality, speakers, speech, speech_usage, timing, turns
 from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, cached_loop, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
+from .live_audio import LiveQueue, Packet
 from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
 from .video_usage import Meter
 from .youtube import Look, YouTubeError, cached_audio, download_audio
@@ -21,7 +22,6 @@ WATCHING = 90  # seconds after the last report that a video still counts as bein
 RECHECK = 12 * 3600  # look again for subtitles of a video that had none
 BEHIND_MS = 45_000  # what was just said is still worth translating: people jump back a little
 MAX_TRIES = 2
-LIVE_BATCH = 16 * 32_000  # up to 16 seconds of 16 kHz mono s16le already waiting, never wait to fill it
 FIRST_LINES = 6  # translated on their own when there is nothing yet for what is being said
 
 
@@ -58,10 +58,9 @@ class Engine:
         self._first_pending: dict[str, float] = {}
         self._recent_audio = deque(maxlen=128)
         self._speech_hint: dict[str, tuple[str, int]] = {}
-        self._audio: deque = deque(maxlen=90)
+        self._audio = LiveQueue()
         self._api_capture: tuple[str, str] | None = None
         self._captured_at = float("-inf")
-        self._catch_up = False
         self._lock = threading.RLock()
         self._wake = threading.Condition()
         self.stop = threading.Event()
@@ -229,9 +228,7 @@ class Engine:
             self.views.pop(video_id, None)
             if self._api_capture and self._api_capture[0] == video_id:
                 self._api_capture = None
-            self._audio = deque(
-                (item for item in self._audio if item[0] != video_id), maxlen=self._audio.maxlen
-            )
+            self._audio.discard(video_id)
             self.status.pop(video_id, None)
             self._first_pending.pop(video_id, None)
             self._speech_hint.pop(video_id, None)
@@ -249,49 +246,28 @@ class Engine:
             elif self._api_capture == (video_id, session):
                 self._api_capture = None
 
-    def hear(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
-        """Sound captured from the tab: 16 kHz mono s16le that began at `start` in the video."""
+    def hear(
+        self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "", delivery: str = ""
+    ) -> None:
+        """Queue a tab's audio. A stale request must not change a newer capture's status."""
         with self._lock:
             self._captured_at = time.monotonic()
-            if len(self._audio) == self._audio.maxlen:
-                self._say(self._audio[0][0], "backlog", "音声認識が追いつかないため、一部を飛ばしました")
-            if not session:
-                self._say(video_id, "speech_api", "")
-            elif self._api_capture != (video_id, session):
-                if not self.status.get(video_id, {}).get("speech_api"):
+            if not self._api_capture:
+                if not session:
+                    self._say(video_id, "speech_api", "")
+                elif not self.status.get(video_id, {}).get("speech_api"):
                     self._say(video_id, "speech_api", "APIへの送信を停止し、このPCで音声を認識しています。")
+            if self._api_capture != (video_id, session):
                 session = ""
-            self._audio.append((video_id, start, rate, pcm, self._epoch.get(video_id, 0), session))
+            packet = Packet(video_id, start, rate, pcm, self._epoch.get(video_id, 0), session)
+            dropped = self._audio.append(packet, delivery)
+            if dropped:
+                self._say(dropped, "backlog", "音声認識が追いつかないため、一部を飛ばしました")
         self.wake()
 
     def _next_live(self):
-        """Keep the current conversation visible while catching up on a burst.
-        A single decode of contiguous PCM is cheaper than re-running Whisper
-        for every short block. Never cross a seek, pause gap, rate or language change.
-        """
         with self._lock:
-            if not self._audio:
-                return None
-            recent = len(self._audio) >= 4 and not self._catch_up
-            self._catch_up = recent
-            take = self._audio.pop if recent else self._audio.popleft
-            video, start, rate, pcm, epoch, session = take()
-            # API results have one time range per utterance. Keep the original boundaries.
-            while self._audio and not session:
-                vid, at, speed, chunk, revision, remote = self._audio[-1 if recent else 0]
-                if remote:
-                    break
-                if (vid, speed, revision) != (video, rate, epoch) or len(pcm) + len(chunk) > LIVE_BATCH:
-                    break
-                gap = start - at - len(chunk) * rate / 32 if recent else at - start - len(pcm) * rate / 32
-                if abs(gap) > 150:
-                    break
-                take()
-                if recent:
-                    start, pcm = at, chunk + pcm
-                else:
-                    pcm += chunk
-            return video, start, rate, pcm, epoch, session
+            return self._audio.take()
 
     def wake(self) -> None:
         with self._wake:
@@ -492,19 +468,19 @@ class Engine:
             if not packet:
                 self._pause()
                 continue
-            video_id, start, rate, pcm, epoch, session = packet
             try:
-                if epoch != self._epoch.get(video_id, 0):
-                    continue
-                self.listen_live(video_id, start, rate, pcm, session)
+                self._process_live(packet)
                 with self._lock:
-                    if epoch != self._epoch.get(video_id, 0):
+                    if packet.epoch != self._epoch.get(packet.video_id, 0):
                         continue
-                    pending = sum(len(p[3]) for p in self._audio if p[0] == video_id and p[4] == epoch)
-                    delay = pending // 32_000
-                    self._say(video_id, "backlog", f"音声認識中（残り約{delay}秒分）" if delay >= 5 else "")
+                    delay = self._audio.pending_seconds(packet)
+                    self._say(
+                        packet.video_id, "backlog", f"音声認識中（残り約{delay}秒分）" if delay >= 5 else ""
+                    )
             except Exception as error:
-                self._say(video_id, "backlog", f"音声認識のエラー: {error}")
+                with self._lock:
+                    if packet.epoch == self._epoch.get(packet.video_id, 0):
+                        self._say(packet.video_id, "backlog", f"音声認識のエラー: {error}")
 
     def _recognised_language(self, video, lang, sure, words):
         """Wait for a second agreeing speech segment when a short clip is inconclusive."""
@@ -529,45 +505,53 @@ class Engine:
         words, lang, sure = self.listener.words(
             samples, model, fixed or video["lang"], rate or 1.0, fixed=bool(fixed), live=rate is not None
         )
-        speech.local(self.store, samples)
+        speech_usage.local(self.store, samples)
         return words, fixed or lang, sure
 
-    def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
-        import numpy as np
+    def _transcribe_live(self, packet: Packet, video, samples, model):
+        def active():
+            return (
+                self._api_capture == (packet.video_id, packet.session)
+                and self._epoch.get(packet.video_id, 0) == packet.epoch
+                and not self.stop.is_set()
+            )
 
-        epoch = self._epoch.get(video_id, 0)
-        samples = from_s16(np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2"))
-        length = int(len(samples) / 16 * rate)
-        # Overlapping audio can still contain unheard words. Skip only exact recent replays.
-        segment = (video_id, epoch, start, length)
-        if segment in self._recent_audio:
-            return
-        settings = self.store.settings()
-        video = self.store.touch_video(video_id)
-        if video["source"] and not video["source"].startswith(("asr", "live")):
-            self._say(video_id, "capture", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
-            return
-        model = settings["asr_model"]
-        if model == "auto":
-            model = FAST
-        remote = session and self._api_capture == (video_id, session)
-        if remote:
+        if packet.session and active():
             try:
-                words, lang, sure = speech.transcribe(
-                    self.store,
-                    pcm,
-                    video["fixed_lang"],
-                    rate,
-                    active=lambda: self._api_capture == (video_id, session),
+                result = speech.transcribe(
+                    self.store, packet.pcm, video["fixed_lang"], packet.rate, active=active
                 )
+                return result, False
             except ValueError as exc:
                 with self._lock:
-                    if self._api_capture == (video_id, session):
+                    if active():
                         self._api_capture = None
-                        self._say(video_id, "speech_api", f"{exc} このPCでの認識に切り替えました。")
-                remote = False
-        if not remote:
-            words, lang, sure = self._recognize(video, samples, model, rate)
+                        self._say(packet.video_id, "speech_api", f"{exc} このPCでの認識に切り替えました。")
+        if model == "auto":
+            model = FAST
+        return self._recognize(video, samples, model, packet.rate), True
+
+    def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
+        """Recognize one block synchronously, with the same checks as the live queue."""
+        self._process_live(Packet(video_id, start, rate, pcm, self._epoch.get(video_id, 0), session))
+
+    def _process_live(self, packet: Packet) -> None:
+        import numpy as np
+
+        video_id, start, epoch = packet.video_id, packet.start, packet.epoch
+        with self._lock:
+            if epoch != self._epoch.get(video_id, 0):
+                return
+            segment = (video_id, epoch, start, int(packet.duration_ms))
+            if segment in self._recent_audio:
+                return
+            settings = self.store.settings()
+            video = self.store.touch_video(video_id)
+            if video["source"] and not video["source"].startswith(("asr", "live")):
+                self._say(video_id, "capture", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
+                return
+        samples = from_s16(np.frombuffer(packet.pcm, dtype="<i2"))
+        (words, lang, sure), timed = self._transcribe_live(packet, video, samples, settings["asr_model"])
         shifted = [Word(w.start + start, w.end + start, w.text) for w in words]
         with self._lock, self.store.transaction():
             current = self.store.video(video_id)
@@ -575,12 +559,13 @@ class Engine:
                 return
             if current["source"] and not current["source"].startswith(("asr", "live")):
                 return
+            # A successful empty transcript also consumed audio time.
+            self._recent_audio.append(segment)
             if not words:
                 self._say(video_id, "capture", "音声は届いています。聞き取れる話し声を待っています。")
                 return
             known = self._recognised_language(current, lang, sure, words)
-            self._fill_gaps(video_id, shifted, lang, timed=not remote)
-            self._recent_audio.append(segment)
+            self._fill_gaps(video_id, shifted, lang, timed=timed)
             if not current["source"]:
                 self.store.set_video(video_id, source="live")
             self._say(
@@ -593,7 +578,7 @@ class Engine:
         if (
             settings["speakers"] == "on"
             and current["speaker_count"] != 1
-            and 0.9 <= rate <= 1.1
+            and 0.9 <= packet.rate <= 1.1
             and not self._heard_live.full()
         ):
             self._heard_live.put((video_id, epoch, start, samples))

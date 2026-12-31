@@ -545,6 +545,7 @@
       live = state.video.live === "is_live"
       const before = Object.values(status.messages ?? {}).join()
       status = {
+        rev: state.rev,
         media: state.media,
         lang: state.video.lang,
         fixed_lang: state.video.fixed_lang,

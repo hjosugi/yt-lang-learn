@@ -204,7 +204,75 @@ def flow(work):
     store.close()
 
 
-PARTS = {"flow": flow, "look": look}
+def capture(work):
+    """Check the actual multipart upload and fallback, with no external requests."""
+    import io
+    import wave
+    from contextlib import closing
+    from email.parser import BytesParser
+    from unittest.mock import patch
+
+    import httpx
+
+    from ytll import speech, usage
+
+    os.environ["YTLL_HOME"] = str(work)
+    (work / "openai-registered").touch()
+    calls = []
+
+    def reply(_transport, request):
+        assert str(request.url) == "https://api.openai.com/v1/audio/transcriptions"
+        body = b"Content-Type: " + request.headers["Content-Type"].encode() + b"\r\n\r\n" + request.read()
+        parts = BytesParser().parsebytes(body).get_payload()
+        fields = {
+            p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in parts
+        }
+        assert fields["model"] == b"gpt-transcribe" and fields["languages[]"] == b"en"
+        with wave.open(io.BytesIO(fields["file"])) as stream:
+            assert stream.getparams()[:4] == (1, 2, 16000, 64000)
+            assert stream.readframes(64000) == b"\xff\x0f" * 64000
+        calls.append(request.method)
+        if len(calls) == 1:
+            return httpx.Response(200, json={"text": "Remote caption."})
+        return httpx.Response(429)
+
+    class Local:
+        def words(self, samples, model, lang, rate, *, fixed, live):
+            assert fixed and live and lang == "en" and len(samples) == 64000
+            return [Word(0, 4000, "Local caption.")], "en", 1
+
+    with (
+        closing(Store()) as store,
+        patch.object(speech, "_keyring", return_value="sk-" + "x" * 32),
+        patch.object(usage, "installed", return_value=[]),
+        patch.object(httpx.HTTPTransport, "handle_request", reply),
+    ):
+        store.update_settings({"ai": "off", "asr": "off", "speakers": "off"})
+        store.touch_video(VID)
+        store.set_video(VID, live="is_live")
+        engine = Engine(store, listener=Local())
+        engine.configure_recognition(VID, {"fixed_lang": "en"})
+        worker = threading.Thread(target=engine._live_loop, daemon=True)
+        worker.start()
+        try:
+            with serving(store, engine, work) as port:
+                node("browser-capture.cjs", port, work)
+        finally:
+            engine.stop.set()
+            engine.wake()
+            worker.join(5)
+            engine.close()
+        assert not worker.is_alive()
+        assert calls == ["POST", "POST"]
+        assert [(u.start, u.text) for u in store.units(VID)] == [
+            (0, "Remote caption."),
+            (4000, "Local caption."),
+            (8000, "Local caption."),
+        ]
+        assert store.tuples("SELECT start FROM word_times ORDER BY start") == [(4000,), (8000,)]
+
+
+PARTS = {"flow": flow, "look": look, "capture": capture}
 
 if __name__ == "__main__":
     # Each part has its own database, server and browser profile, so they run side by side.
@@ -214,4 +282,5 @@ if __name__ == "__main__":
         print(f"Browser and database checks OK: {sys.argv[1]}")
     else:
         started = [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]
-        sys.exit(max(process.wait() for process in started))
+        statuses = [process.wait() for process in started]
+        sys.exit(int(any(statuses)))

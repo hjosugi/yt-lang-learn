@@ -2,6 +2,7 @@
 "use strict"
 
 interface RecognitionSummary {
+  rev: number
   lang: string
   fixed_lang: string
   speaker_count: number

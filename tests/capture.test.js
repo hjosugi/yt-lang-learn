@@ -37,7 +37,7 @@ test("capture resumes after a pause or a stale playhead and retries only the ori
   let wall = 100000, receive
   const context = vm.createContext({
     chrome: { runtime: { onMessage: { addListener: fn => receive = fn } } },
-    Date: { now: () => wall }, AbortSignal,
+    Date: { now: () => wall }, AbortSignal, crypto: require("node:crypto"),
     setTimeout: fn => fn(),
     fetch: async (url, {body}) => {
       sent.push([url, body])
@@ -69,6 +69,9 @@ test("capture resumes after a pause or a stale playhead and retries only the ori
   assert.equal(sent.length,2)
   await run(80)
   assert.equal(sent.length,3)
+  const delivery = ([url]) => new URL(url).searchParams.get("delivery")
+  assert.ok(delivery(sent[0]))
+  assert.notEqual(delivery(sent[0]),delivery(sent[2]))
   await run(500,null)
   const stale = sent.length
   await run(500,null)

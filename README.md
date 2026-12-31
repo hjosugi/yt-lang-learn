@@ -91,6 +91,8 @@ Linux の Brave なら、拡張機能も設定ファイルから読み込めま�
 - **Whisper（このPC）** は無料です。録画、ライブ、単語の時刻合わせで実際に認識した音声の長さを合計します。同じ音声をもう一度処理すれば、その分も含みます。
 - **OpenAI API** はこの PC から送って成功した音声の長さと回数、特典適用前の推定料金です。合成音声のテストも含みます。[gpt-transcribe の単価](https://developers.openai.com/api/docs/models/gpt-transcribe) は音声1分あたり0.0045米ドル、1時間あたり0.27米ドルです。失敗と応答未確認は別に数えます。タイムアウトなどで応答が届かなかった分の課金は、[OpenAI の使用量](https://platform.openai.com/usage) で確認してください。
 
+[英語と日本語の朗読20本で、API とこの PC の Whisper を比べた結果](docs/2027-01-01-speech-comparison.md)に、短く区切った場合の誤り率と処理時間も載せています。
+
 ### この回だけ OpenAI にタブの音声を送る
 
 ライブ配信でこの PC の処理が追いつかないときに試せます。Linux のデスクトップでキーリングを使える状態にし、`secret-tool` を用意します。テストには `espeak-ng` と `ffmpeg` も使います。
@@ -333,6 +335,9 @@ uv run ruff check . && uv run ruff format --check .
 | `ytll/text.py` | 字幕の解析、区切り、2つの言語の対応付け |
 | `ytll/ai.py` | AI の CLI の呼び出しと、答えの検査 |
 | `ytll/asr.py`, `ytll/localmt.py` | faster-whisper による音声認識と、端末内の英日翻訳 |
+| `ytll/live_audio.py` | タブ音声の再送を見分け、処理待ちの連続した音声をまとめる |
+| `ytll/openai_key.py`, `ytll/speech.py` | 端末での登録・接続テストと音声認識 API の呼び出し |
+| `ytll/speech_usage.py` | 音声の処理時間と送信結果を日ごとに集計 |
 | `ytll/speakers.py`, `ytll/turns.py` | 声の聞き分け (別プロセス) と、話者の交代 |
 | `ytll/quality.py` | 保存した訳のうち、どちらを残すか |
 | `ytll/notes.py`, `ytll/hermes.py` | Git への記録と同期、Hermes との連携 |

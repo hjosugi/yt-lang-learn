@@ -12,6 +12,8 @@ from .text import Unit, Word, base_lang
 from .timing import key
 
 RATE = 16000
+SAMPLE_BYTES = 2  # signed 16-bit mono PCM
+PCM_BYTES_PER_SECOND = RATE * SAMPLE_BYTES
 SLOT_MS = 30_000  # recorded videos are listened to in slots of this length
 MARGIN_MS = 1_500  # heard on both sides of a slot so that words on the edge are not cut
 

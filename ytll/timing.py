@@ -135,7 +135,7 @@ def align(units, words):
 
 def prepare(db, vid, *, align_audio=False, listener=None):
     from .asr import MARGIN_MS, SLOT_MS, Listener, read_pcm
-    from .speech import local
+    from .speech_usage import local
     from .youtube import Look
 
     video = db.video(vid)
