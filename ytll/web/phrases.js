@@ -56,7 +56,7 @@ export async function showPhrases() {
   let connections
   main.replaceChildren(
     el("div.bar.apart", {}, el("h1", {}, "フレーズ"), el("div.bar", {}, deliver, study)),
-    el("div.bar", {}, search, clear),
+    el("div.bar.phrase-search", {}, search, clear),
     filters,
     list,
     pager,

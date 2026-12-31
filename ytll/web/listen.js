@@ -139,6 +139,8 @@ function question(card, finish, preferences) {
   memo.append(original)
   words.append(phrase, transcript, comparison, el("div.bar", {}, controls?.choose, meaning))
 
+  if (card.text !== text)
+    answer.append(el("p", {}, el("strong", {}, "対象の表現　"), el("bdi", { dir: "auto" }, card.text)))
   if (card.tr) answer.append(el("p.meaning", {}, card.tr))
   if (card.nuance) answer.append(el("p", {}, card.nuance))
   if (card.listening_hint) answer.append(el("p", {}, el("strong", {}, "音のポイント　"), card.listening_hint))

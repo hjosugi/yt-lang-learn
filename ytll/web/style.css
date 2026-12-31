@@ -33,6 +33,7 @@ main { container:page / inline-size; display: grid; grid-template-columns: minma
 .facts dt { font-weight: 400; color: var(--quiet); }
 .about {display:grid; grid-template-columns:8rem minmax(0,1fr); align-items:center; gap:var(--space-3)}
 
+.phrase-search input::-webkit-search-cancel-button { display:none }
 .phrase-preview { grid-column:1/-1; grid-row:2; max-width:44rem; width:100%; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space-2); align-items:start }
 .phrase-preview .btn-close { padding:var(--space-2) }
 .phrases .btn-sm { min-height:2.5rem; padding-inline:var(--space-2) }
