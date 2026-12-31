@@ -262,13 +262,12 @@ export async function showPhrases() {
         },
       ),
     )
-    const empty = lastQuery
-      ? "一致するフレーズはありません。"
-      : scope === "due"
-        ? "復習待ちのフレーズはありません。"
-        : scope === "waiting"
-          ? "候補はありません。"
-          : "まだフレーズはありません。"
+    const selected = { learning: "学習中", due: "復習待ち", waiting: "候補" }[scope]
+    const empty = selected && counts.total
+      ? "「" + selected + "」にはありません。「すべて」で" + counts.total.toLocaleString("ja-JP") + "件を表示できます。"
+      : lastQuery
+        ? "一致するフレーズはありません。"
+        : "まだフレーズはありません。"
     list.replaceChildren(
       items.length
         ? el("ul.phrases", {}, ...items.map((p) => rowOf(p, now)))
