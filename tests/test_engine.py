@@ -426,3 +426,70 @@ def test_voices_are_told_apart_from_the_playhead_on(store, engine, monkeypatch):
     assert slots == [2, 3, 4, 5, 6, 7]  # the minute being watched, and five ahead
     store.set_video(VIDEO, live="is_live")
     assert engine.next_voice_slot(store.video(VIDEO), Viewing(pos=0), settings) is None
+
+
+@pytest.mark.parametrize("protect", ["", "edited", "youtube", "phrase", "empty", "interrupted"])
+def test_replay_repairs_only_cached_recognition_loops(store, engine, monkeypatch, protect):
+    ready(store, units=0, source="asr", lang="ja")
+    store.set_video(VIDEO, duration=30)
+    left, right = Unit(0, 800, "前"), Unit(6100, 6700, "後")
+    loop = [Unit(start, start + 2500, "私が" * 15) for start in (1000, 3500)]
+    old = [left, *loop, right]
+    store.add_units(VIDEO, old)
+    store.add_cues(VIDEO, "en", [(left, "before"), (loop[0], "I " * 15), (right, "after")], "auto:high")
+    store.run("INSERT INTO word_times VALUES(?,1000,1100,'私','whisper')", VIDEO)
+    store.mark_heard(VIDEO, 0)
+    video, settings = store.video(VIDEO), store.settings()
+    view = Viewing(pos=4000, seen=1)
+    assert engine.next_slot(video, Viewing(everything=True), settings) is None
+    assert engine.next_slot(video, view, settings) == 0
+    # An edit may arrive after the audio job has been scheduled.
+    if protect in ("edited", "youtube"):
+        store.add_cues(VIDEO, "en", [(loop[-1], "keep me")], protect)
+    if protect == "phrase":
+        store.save_phrase(VIDEO, 2000, 2100, "私", "I")
+    before = store.cues(VIDEO, "en")
+    words = [] if protect == "empty" else [Word(1000, 3000, " My"), Word(3000, 6000, " friends")]
+    monkeypatch.setattr("ytll.engine.read_pcm", lambda *_: None)
+    monkeypatch.setattr(engine.listener, "words", lambda *_: (words, "ja", 1))
+    if protect == "interrupted":
+        with monkeypatch.context() as stop:
+            stop.setattr("ytll.timing.save", lambda *_: pytest.fail("interrupted"))
+            with pytest.raises(pytest.fail.Exception, match="interrupted"):
+                engine.listen_slot(video, 0, None, "base")
+        assert store.cues(VIDEO, "en") == before
+        assert store.units(VIDEO) == old
+        assert engine.next_slot(video, view, settings) == 0
+    engine.listen_slot(video, 0, None, "base")
+    assert engine.next_slot(store.video(VIDEO), view, settings) is None
+    assert store.heard(VIDEO) == {0}
+    tokens = store.tuples("SELECT token FROM word_times WHERE video_id=? ORDER BY start", VIDEO)
+    if protect in ("edited", "youtube", "phrase", "empty"):
+        assert store.units(VIDEO) == old
+        assert store.cues(VIDEO, "en") == before
+        assert tokens == [("私",)]
+    else:
+        assert store.units(VIDEO) == [left, Unit(1000, 6000, "My friends"), right]
+        assert [c["tr"] for c in store.cues(VIDEO, "en")] == ["before", "", "after"]
+        assert tokens == [("My",), ("friends",)]
+
+
+def test_download_crossing_slot_boundary_still_repairs_watched_line(store, engine, monkeypatch):
+    import time
+
+    ready(store, units=0, source="asr", lang="ja")
+    store.set_video(VIDEO, duration=60)
+    store.add_units(VIDEO, [Unit(24000, 27000, "私が" * 15), Unit(27000, 30000, "私が" * 15)])
+    for slot in (0, 1):
+        store.mark_heard(VIDEO, slot)
+    engine.views[VIDEO] = Viewing(pos=29000, seen=time.monotonic())
+
+    def download(_):
+        engine.views[VIDEO].pos = 32000
+
+    monkeypatch.setattr(engine, "_sound_of", download)
+    monkeypatch.setattr("ytll.engine.read_pcm", lambda *_: None)
+    monkeypatch.setattr(engine.listener, "words", lambda *_: ([Word(24000, 29000, " My friends")], "ja", 1))
+    assert engine._listen_ahead()
+    assert store.units(VIDEO) == [Unit(24000, 29000, "My friends")]
+    assert not engine._listen_ahead()

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 from pathlib import Path
 
 from .db import data_dir
-from .text import Word, base_lang
+from .text import Unit, Word, base_lang
 from .timing import key
 
 RATE = 16000
@@ -45,63 +46,111 @@ def choose_model(setting: str, lead_ms: int) -> str:
     return EXACT if lead_ms >= COMFORT_MS else FAST
 
 
+# Whisper may spell the same phrase as one token or several, even within one run.
+_REPEAT = re.compile(r"(.{1,12}?)\1{4,}")
+
+
+def _runs(words: list[Word] | list[Unit]):
+    letters = [key(w.text) for w in words]
+    owner = [i for i, token in enumerate(letters) for _ in token]
+    for match in _REPEAT.finditer("".join(letters)):
+        size = len(match[1])
+        yield (
+            owner[match.start()],
+            owner[match.end() - 1] + 1,
+            match[1],
+            owner[match.start() : match.end() : size],
+        )
+
+
+def _interval(phrase: str) -> int:
+    return 150 if len(phrase) == 1 or phrase.isascii() else 300
+
+
+def cached_loop(units: list[Unit]) -> tuple[int, int] | None:
+    """Stored captions lack individual timestamps. Require a long run across lines."""
+    for first, after, phrase, copies in _runs(units):
+        if len(copies) < 20 or after - first < 2:
+            continue
+        start, end = units[first].start, units[after - 1].end
+        if end - start < len(copies) * _interval(phrase):
+            return start, end
+    return None
+
+
 def _loops(words: list[Word]):
-    """Identical tokens with five starts in under 300 ms, not ordinary repeated speech."""
-    first = 0
-    while first < len(words):
-        token = key(words[first].text)
-        stop = first + 1
-        while (
-            stop < len(words)
-            and words[stop].start - words[stop - 1].end < 700
-            and key(words[stop].text) == token
-        ):
-            stop += 1
-        if token and any(words[i].start - words[i - 4].start < 300 for i in range(first + 4, stop)):
-            yield first, stop
-        first = stop
+    """Half-open word ranges where the decoder repeated a phrase faster than speech."""
+    for first, after, phrase, copies in _runs(words):
+        starts = [words[i].start for i in copies]
+        # Look for piled-up timestamps, or a sustained flood like 私が × 70.
+        # A speaker really can say あ ten times at 180 ms intervals.
+        burst = any(t - starts[i] < 300 for i, t in enumerate(starts[4:]))
+        duration = words[after - 1].end - words[first].start
+        flood = len(starts) >= 10 and duration < len(starts) * _interval(phrase)
+        if (after - first > 1 and burst) or flood:
+            yield first, after
 
 
-def _decode(model, samples, language, *, retry=False):
+def _decode(model, samples, lang=None, *, retry=False):
     segments, info = model.transcribe(
         samples,
-        # Temperature fallback is costly on music. On a shorter retry one pass suffices.
         temperature=0.0 if retry else [0.0, 0.4],
-        language=language,
-        beam_size=1,
+        language=lang,
+        beam_size=2 if retry else 1,
+        no_repeat_ngram_size=8 if retry else 0,
         vad_filter=True,
         word_timestamps=True,
         condition_on_previous_text=False,
     )
-    words = [
-        Word(round(word.start * 1000), round(word.end * 1000), word.word)
-        for segment in segments
-        if not (segment.no_speech_prob > 0.8 and segment.avg_logprob < -1)
-        for word in segment.words or []
-    ]
+    words = []
+    for segment in segments:
+        if segment.no_speech_prob > 0.8 and segment.avg_logprob < -1:
+            continue  # invented text over music or silence
+        for word in segment.words or []:
+            words.append(Word(round(word.start * 1000), round(word.end * 1000), word.word))
     return words, info
 
 
-def _recover(model, samples, language, words):
-    # A decoder loop can replace several seconds of real dialogue. Listen again
-    # with a little context, keeping the surrounding words and their exact times.
-    for first, stop in reversed(list(_loops(words))):
-        start = words[first].start
-        end = words[stop - 1].end
-        offset = max(0, start - 700)
+def _repair(model, samples, words, info):
+    """Retry only broken audio, without forcing the language of the previous speaker."""
+    duration = len(samples) * 1000 // RATE
+    spans = list(_loops(words))
+    # Sometimes the decoder simply stops when the speaker switches language.
+    # Even if all earlier audio were speech, VAD still heard at least 8 s more.
+    if (
+        words
+        and (not spans or spans[-1][1] < len(words))
+        and info.duration_after_vad * 1000 - words[-1].end >= 8000
+    ):
+        spans.append((len(words), len(words)))
+    if not spans:
+        return words
+
+    result = []
+    cursor = 0
+    for attempt, (first, after) in enumerate(spans):
+        result.extend(words[cursor:first])
+        cursor = after
+        start = words[first].start if first < len(words) else words[-1].end
+        end = words[after - 1].end if after < len(words) else duration
+        # Brief repeats need context. On a long answer keep the host's voice
+        # out of language detection. Bound the extra work per audio chunk.
+        if attempt >= 2 or end <= start:
+            continue
+        offset = max(0, start - 700) if end - start < 8000 else start
         clip = samples[offset * RATE // 1000 : (end + 400) * RATE // 1000]
-        retry = []
-        if end > start and len(clip):
-            retry, _ = _decode(model, clip, language, retry=True)
-        heard = [
-            Word(max(start, offset + w.start), min(end, offset + w.end), w.text)
-            for w in retry
-            if start <= offset + (w.start + w.end) // 2 < end
-        ]
-        if not heard or any(_loops(heard)):
-            # Don't turn one uncertain sound into dozens of words for the translator.
-            heard = [Word(start, end, words[first].text)]
-        words[first:stop] = heard
+        try:
+            retry, _ = _decode(model, clip, retry=True)
+        except (RuntimeError, ValueError):
+            # An optional second pass must not take down the rest of the slot.
+            continue
+        if any(_loops(retry)):
+            continue
+        for word in retry:
+            left, right = offset + word.start, offset + word.end
+            if start <= (left + right) // 2 < end:
+                result.append(Word(max(start, left), min(end, right), word.text))
+    return result + words[cursor:]
 
 
 class Listener:
@@ -132,11 +181,11 @@ class Listener:
         """Words with times in ms from the start of `samples`; `scale` is the playback rate."""
         with self._lock:
             self._load(model)
-            decoder = self._models[model]
-            words, info = _decode(decoder, samples, base_lang(lang) or None)
-            _recover(decoder, samples, info.language, words)
-            timed = []
+            engine = self._models[model]
+            words, info = _decode(engine, samples, base_lang(lang) or None)
+            words = _repair(engine, samples, words, info)
+            scaled = []
             for word in words:
-                start = round(word.start * scale)
-                timed.append(Word(start, max(round(word.end * scale), start + 60), word.text))
-            return timed, info.language, info.language_probability
+                start, end = round(word.start * scale), round(word.end * scale)
+                scaled.append(Word(start, max(end, start + 60), word.text))
+            return scaled, info.language, info.language_probability

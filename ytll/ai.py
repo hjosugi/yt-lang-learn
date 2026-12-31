@@ -344,6 +344,9 @@ def cue_prompt(
         + "3. Read the whole passage first and work out who is talking, about what, and in which mood. Then "
         f"translate each result into natural spoken {lang_name(target)}. Use the context lines without "
         "putting them in the answer, and stay consistent with already_translated.\n"
+        f"If a speaker switches to {lang_name(target)} for a whole utterance, keep it separate. "
+        f"Keep their actual words in the corrected text and translate that utterance into {lang_name(lang)}. "
+        "This does not apply to isolated names or loanwords.\n"
         + STYLE.get(base_lang(target), "")
         + 'Answer: {"c":[[first_line,last_line,"corrected text","translation"],...]}\n\n'
         + json.dumps(data, ensure_ascii=False, separators=(",", ":"))

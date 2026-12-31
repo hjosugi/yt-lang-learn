@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from . import ai as ai_module
 from . import localmt, quality, speakers, timing, turns
 from .ai import AI, AIError
-from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, choose_model, from_s16, read_pcm
+from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, cached_loop, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
 from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
 from .video_usage import Meter
@@ -356,6 +356,16 @@ class Engine:
         heard = self.store.heard(video["id"])
         total = -(-video["duration"] * 1000 // SLOT_MS)
         here = min(view.pos // SLOT_MS, total - 1)
+        # Revisit old recognition only during playback, once per affected slot.
+        vid = video["id"]
+        if (
+            view.seen
+            and here in heard
+            and video["source"] == "asr"
+            and (vid, "repair", here) not in self._tries
+        ):
+            if self.store.memo(("loop", vid, video["rev"], here), lambda: self._repair_range(vid, here)):
+                return here
         ahead = (view.pos + settings["asr_ahead_min"] * 60_000) // SLOT_MS
         whole = view.everything or view.local_audio
         order = range(here, total if whole else min(total, ahead + 1))
@@ -490,7 +500,8 @@ class Engine:
             if slot is None or self._tries.get((video_id, "asr", slot), 0) >= MAX_TRIES:
                 continue
             try:
-                if not self.store.heard(video_id):
+                heard = self.store.heard(video_id)
+                if not heard:
                     first = choose_model(settings["asr_model"], 0)
                     threading.Thread(target=self.listener.warm, args=(first,), daemon=True).start()
                 audio = self._sound_of(video_id)
@@ -501,7 +512,10 @@ class Engine:
                 if not video or (video["source"] and not video["source"].startswith(("asr", "live"))):
                     self._clear_audio(video_id)
                     continue
-                slot = self.next_slot(video, view, settings)
+                # Follow the playhead for new subtitles. A repair belongs to
+                # the broken line even if playback crossed a slot boundary.
+                if slot not in heard:
+                    slot = self.next_slot(video, view, settings)
                 if slot is not None:
                     lead = slot * SLOT_MS - view.pos if slot * SLOT_MS + SLOT_MS > view.pos else 1 << 60
                     self.listen_slot(video, slot, audio, choose_model(settings["asr_model"], lead))
@@ -617,6 +631,45 @@ class Engine:
             return True
         return False
 
+    def _repair_range(self, vid, slot):
+        span = cached_loop(self.store.units(vid, slot * SLOT_MS, (slot + 1) * SLOT_MS))
+        if not span:
+            return None
+        start, end = span
+        if self.store.row(
+            "SELECT 1 FROM translation_edits WHERE video_id=?1 AND start<?3 AND end>?2"
+            " UNION ALL SELECT 1 FROM phrases WHERE video_id=?1 AND start<?3 AND max(start+1,end)>?2"
+            " UNION ALL SELECT 1 FROM cues WHERE video_id=?1 AND start<?3 AND end>?2"
+            " AND engine IN ('edited','youtube') LIMIT 1",
+            vid,
+            start,
+            end,
+        ):
+            return None
+        return span
+
+    def _repair_saved(self, vid, slot, words, lang):
+        """Recheck edits inside the write transaction. Never clear a slot to retry it."""
+        span = self._repair_range(vid, slot)
+        if not span:
+            return
+        start, end = span
+        fresh = [
+            Word(max(start, w.start), min(end, w.end), w.text)
+            for w in words
+            if start <= (w.start + w.end) // 2 < end
+        ]
+        units = to_units(fresh, lang)
+        if not units or units[-1].end - units[0].start < (end - start) // 2 or cached_loop(units):
+            return
+        self.store.run("DELETE FROM units WHERE video_id=? AND start>=? AND start<?", vid, start, end)
+        self.store.run("DELETE FROM word_times WHERE video_id=? AND start>=? AND start<?", vid, start, end)
+        self.store.run("DELETE FROM cues WHERE video_id=? AND start<? AND end>?", vid, end, start)
+        self.store.run("DELETE FROM coaching WHERE video_id=? AND start>=? AND start<?", vid, start, end)
+        self.store.add_units(vid, units)
+        timing.save(self.store, vid, fresh, "whisper")
+        self._epoch[vid] = self._epoch.get(vid, 0) + 1  # discard in-flight translations of the loop
+
     def listen_slot(self, video: dict, slot: int, audio, model: str) -> None:
         video_id = video["id"]
         epoch = self._epoch.get(video_id, 0)
@@ -633,9 +686,13 @@ class Engine:
                 return
             if current["source"] and not current["source"].startswith(("asr", "live")):
                 return
-            self._recognised_language(current, lang, sure, inside)
-            self._fill_gaps(video_id, inside, lang)
-            self.store.mark_heard(video_id, slot)
+            if current["source"] == "asr" and slot in self.store.heard(video_id):
+                self._repair_saved(video_id, slot, inside, lang)
+                self._tries[video_id, "repair", slot] = 1
+            else:
+                self._recognised_language(current, lang, sure, inside)
+                self._fill_gaps(video_id, inside, lang)
+                self.store.mark_heard(video_id, slot)
             if current["source"] != "asr":
                 self.store.set_video(video_id, source="asr")
             total = -(-current["duration"] * 1000 // SLOT_MS)
