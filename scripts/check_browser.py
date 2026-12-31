@@ -10,7 +10,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from ytll import allowance, timing, turns
+from ytll import allowance, listening, timing, turns
 from ytll.ai import AI
 from ytll.db import Store, now
 from ytll.engine import Engine
@@ -163,6 +163,18 @@ def flow(work):
     store.update_settings({"ai": "off", "asr": "off"})
     seed(store, VID, "You know, let's go.", media)
     seed(store, OTHER, "I dunno, it was fun.", None)
+    today = listening.day_start(now())
+    prior = listening.day_start(today - 1)
+    for day in (prior, listening.day_start(prior - 1)):
+        scene = listening.video_lesson(store, VID)[0]
+        store.run(
+            "INSERT INTO lesson_cards(key,day,video_id,data,graded) VALUES(?,?,?,?,?)",
+            f"past-{day}",
+            day,
+            VID,
+            json.dumps(scene),
+            1,
+        )
     engine = Engine(store)
     explanations = []
 

@@ -156,12 +156,34 @@ function render() {
   follow(ms)
 }
 
+const tracking = () => $("follow").checked && !query() && !$("lines").hidden
+const header = document.querySelector("header")
+
+function centerCurrent(behavior = "auto") {
+  if (!tracking() || current < 0 || !innerHeight) return
+  const top = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0
+  const row = rows[current].getBoundingClientRect()
+  // Only scroll this list. Scrolling the iframe into view can push the video off screen.
+  scrollBy({ top: row.top - top - Math.max(0, (innerHeight - top - row.height) / 2), behavior })
+}
+
+// A seek while the list is folded, a resize or larger text can move the
+// current line out of sight even when playback is paused.
+function resizeList() {
+  // When large text wraps the controls, let them scroll out of the way.
+  header.style.position = header.offsetHeight > innerHeight / 2 ? "static" : ""
+  centerCurrent("instant")
+}
+const layout = new ResizeObserver(resizeList)
+layout.observe($("list"))
+layout.observe(header)
+addEventListener("resize", resizeList)
+
 function follow(position) {
   ms = position
   const index = ytllIndexAt(groups, ms)
-  const track = $("follow").checked && !query() && !$("lines").hidden
   if (
-    track &&
+    tracking() &&
     index >= 0 &&
     ((index - renderedFrom < 3 && renderedFrom > 0) ||
       (index - renderedFrom >= DISPLAY - 3 && renderedFrom + rows.length < groups.length))
@@ -176,12 +198,7 @@ function follow(position) {
   rows[current]?.removeAttribute("aria-current")
   current = active
   rows[current]?.setAttribute("aria-current", "true")
-  if (track && current >= 0) {
-    const header = document.querySelector("header")
-    document.documentElement.style.scrollPaddingTop =
-      getComputedStyle(header).position === "sticky" ? header.offsetHeight + "px" : "0"
-    rows[current].scrollIntoView({ block: "center" })
-  }
+  centerCurrent()
 }
 
 function clearResults() {

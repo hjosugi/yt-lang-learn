@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .db import data_dir
 from .text import Word, base_lang
+from .timing import key
 
 RATE = 16000
 SLOT_MS = 30_000  # recorded videos are listened to in slots of this length
@@ -44,6 +45,65 @@ def choose_model(setting: str, lead_ms: int) -> str:
     return EXACT if lead_ms >= COMFORT_MS else FAST
 
 
+def _loops(words: list[Word]):
+    """Identical tokens with five starts in under 300 ms, not ordinary repeated speech."""
+    first = 0
+    while first < len(words):
+        token = key(words[first].text)
+        stop = first + 1
+        while (
+            stop < len(words)
+            and words[stop].start - words[stop - 1].end < 700
+            and key(words[stop].text) == token
+        ):
+            stop += 1
+        if token and any(words[i].start - words[i - 4].start < 300 for i in range(first + 4, stop)):
+            yield first, stop
+        first = stop
+
+
+def _decode(model, samples, language, *, retry=False):
+    segments, info = model.transcribe(
+        samples,
+        # Temperature fallback is costly on music. On a shorter retry one pass suffices.
+        temperature=0.0 if retry else [0.0, 0.4],
+        language=language,
+        beam_size=1,
+        vad_filter=True,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+    )
+    words = [
+        Word(round(word.start * 1000), round(word.end * 1000), word.word)
+        for segment in segments
+        if not (segment.no_speech_prob > 0.8 and segment.avg_logprob < -1)
+        for word in segment.words or []
+    ]
+    return words, info
+
+
+def _recover(model, samples, language, words):
+    # A decoder loop can replace several seconds of real dialogue. Listen again
+    # with a little context, keeping the surrounding words and their exact times.
+    for first, stop in reversed(list(_loops(words))):
+        start = words[first].start
+        end = words[stop - 1].end
+        offset = max(0, start - 700)
+        clip = samples[offset * RATE // 1000 : (end + 400) * RATE // 1000]
+        retry = []
+        if end > start and len(clip):
+            retry, _ = _decode(model, clip, language, retry=True)
+        heard = [
+            Word(max(start, offset + w.start), min(end, offset + w.end), w.text)
+            for w in retry
+            if start <= offset + (w.start + w.end) // 2 < end
+        ]
+        if not heard or any(_loops(heard)):
+            # Don't turn one uncertain sound into dozens of words for the translator.
+            heard = [Word(start, end, words[first].text)]
+        words[first:stop] = heard
+
+
 class Listener:
     """Loads each model on first use and transcribes one piece at a time."""
 
@@ -72,22 +132,11 @@ class Listener:
         """Words with times in ms from the start of `samples`; `scale` is the playback rate."""
         with self._lock:
             self._load(model)
-            segments, info = self._models[model].transcribe(
-                samples,
-                # One more try when the first makes no sense. The usual five cost up to ten times as
-                # long on music or several voices at once, and found no more words there.
-                temperature=[0.0, 0.4],
-                language=base_lang(lang) or None,
-                beam_size=1,
-                vad_filter=True,
-                word_timestamps=True,
-                condition_on_previous_text=False,
-            )
-            words = []
-            for segment in segments:
-                if segment.no_speech_prob > 0.8 and segment.avg_logprob < -1:
-                    continue  # invented text over music or silence
-                for word in segment.words or []:
-                    start, end = (round(t * 1000 * scale) for t in (word.start, word.end))
-                    words.append(Word(start, max(end, start + 60), word.word))
-            return words, info.language, info.language_probability
+            decoder = self._models[model]
+            words, info = _decode(decoder, samples, base_lang(lang) or None)
+            _recover(decoder, samples, info.language, words)
+            timed = []
+            for word in words:
+                start = round(word.start * scale)
+                timed.append(Word(start, max(round(word.end * scale), start + 60), word.text))
+            return timed, info.language, info.language_probability

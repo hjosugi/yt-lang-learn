@@ -96,7 +96,7 @@ async function refresh() {
   $("progress").hidden = !messages.length
   $("status").textContent = messages.join("　")
   if (capturing && capture?.problem) say(capture.status, true)
-  else if (state?.offline) say("端末のサーバーに接続できません。", true)
+  else if (state?.offline && $("server-help").hidden) say("この動画の字幕は再接続待ちです。", true)
   else if (state?.status?.messages?.ai) say(state.status.messages.ai, true)
   else if (!state && tab.url?.startsWith("https://www.youtube.com/")) say("ページを再読み込みしてください。")
   else if ($("result").classList.contains("error") && !failure) say("")
@@ -131,8 +131,10 @@ $("capture").onclick = async () => {
   await refresh()
   setInterval(refresh, 2000)
   worker("sync").catch(() => {})
-  try {
-    const { settings: server, translation_check: last, ai: available } = await ytllApi("/api/ping")
+  ytllWatchServer(() => ytllApi("/api/ping"), (result) => {
+    $("method").hidden = $("translation").hidden = !result
+    if (!result) return
+    const { settings: server, translation_check: last, ai: available } = result
     YtllTheme.set(server.theme)
     const names = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", muse: "Muse Code", local: "端末内翻訳", auto: "自動切り替え" }
     const date = last && new Date(last.at * 1000).toLocaleString("ja-JP", {month:"numeric",day:"numeric",hour:"numeric",minute:"2-digit"})
@@ -141,10 +143,5 @@ $("capture").onclick = async () => {
       : unsupported ? "端末内翻訳はこの動画に未対応"
       : !available.length ? names[server.ai] + (server.ai === "local" ? "　モデルが必要です" : "　利用できません。設定を確認してください")
       : names[server.ai] + "　" + (last ? (server.ai === "auto" ? names[last.provider] + " " : "") + date + " 試訳成功" : "試訳は未確認")
-  } catch {
-    $("method").textContent = "学習用サーバーに接続できません。端末で ytll serve を実行してください。"
-    $("translate").hidden = $("usage").hidden = true
-    $("reconnect").hidden = false
-    $("reconnect").onclick = () => location.reload()
-  }
+  })
 })()

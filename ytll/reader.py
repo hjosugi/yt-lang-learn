@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 from . import timing, turns
 from .text import SENTENCE_END, join_text
@@ -76,7 +76,17 @@ def _transcript(store, video, target, raw):
     return store.memo(key, collect)
 
 
-def window(store, video, target, *, query="", at=None, offset=None, raw=False):
+def _position(rows, at, whole_second):
+    # A typed 0:09 refers to the row labelled 0:09 even if it starts at 9.3s.
+    # Exact links and decimal input keep the normal playback semantics.
+    if whole_second:
+        index = bisect_left(rows, at, key=lambda c: c["start"])
+        if index < len(rows) and rows[index]["start"] < at + 1000:
+            return index
+    return max(0, bisect_right(rows, at, key=lambda c: c["start"]) - 1)
+
+
+def window(store, video, target, *, query="", at=None, offset=None, raw=False, whole_second=False):
     vid = video["id"]
     if len(query) > 160:
         raise ValueError("字幕の検索は160文字以内です")
@@ -90,7 +100,7 @@ def window(store, video, target, *, query="", at=None, offset=None, raw=False):
         )
         at = watch["last_pos"] if watch and not key else 0
     if offset is None:
-        chosen = max(0, bisect_right(source, at, key=lambda c: c["start"]) - 1)
+        chosen = _position(source, at, whole_second)
         offset = max(0, min(chosen - SIZE // 2, len(source) - SIZE))
     else:
         offset = max(0, min(offset, len(source) - 1))
@@ -99,7 +109,7 @@ def window(store, video, target, *, query="", at=None, offset=None, raw=False):
     for index, c in enumerate(source[offset : offset + SIZE], offset):
         parts = c.get("instances")
         if parts:
-            ix = max(0, bisect_right(parts, at, key=lambda v: v["start"]) - 1) if index == chosen else 0
+            ix = _position(parts, at, whole_second) if index == chosen else 0
             if key:
                 ix = next(
                     (j for j, v in enumerate(parts) if key in (v["text"] + "\n" + v["tr"]).casefold()), ix

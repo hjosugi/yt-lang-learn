@@ -1,4 +1,4 @@
-import { action, api, clock, day, el, main, modal, onPage, say, switcher } from "./app.js"
+import { action, api, readList, clock, day, el, main, modal, onPage, say, switcher } from "./app.js"
 import { compareScenes } from "./scenes.js"
 import { icon, transport } from "./player.js"
 
@@ -44,10 +44,7 @@ export async function showPhrases() {
   })
   let shown = []
   deliver.hidden = true
-  api("/api/connections").then(
-    ({ hermes }) => (deliver.hidden = !hermes),
-    () => {},
-  )
+  let connections
   main.replaceChildren(
     el("div.bar.apart", {}, el("h1", {}, "フレーズ"), el("div.bar", {}, deliver, study)),
     search,
@@ -150,7 +147,7 @@ export async function showPhrases() {
       say(message)
     }
     const toggle = action(
-      p.learning ? "候補に戻す" : "学習に追加",
+      p.learning ? "復習を止めて候補に戻す" : "学習に追加",
       () => update({ learning: !p.learning }, p.learning ? "候補に戻しました。" : "学習中に追加しました。"),
       !p.learning,
       true,
@@ -200,11 +197,28 @@ export async function showPhrases() {
     const viaPager = document.activeElement === previous || document.activeElement === next
     const seq = ++ticket
     clearTimeout(timer)
+    if (lastQuery !== search.value.trim()) start = 0
+    lastQuery = search.value.trim()
     const params = new URLSearchParams({ view: "page", scope: lastScope, q: lastQuery, offset: start })
-    const data = await api("/api/phrases?" + params)
+    const data = await readList("/api/phrases?" + params, () => load(start))
     if (seq !== ticket || signal.aborted) return
+    if (!data) {
+      closePlayer()
+      shown = []
+      filters.replaceChildren()
+      deliver.textContent = "チャットに送る"
+      deliver.setAttribute("aria-disabled", "true")
+      deliver.disabled = pager.hidden = true
+      list.replaceChildren(el("p.note", { role: "status" }, "再接続するとフレーズを表示します。"))
+      return
+    }
     closePlayer()
     const { items, counts, scope, now } = data
+    // First load can be a retry after the page was opened without a connection.
+    connections ??= api("/api/connections").then(
+      ({ hermes }) => (deliver.hidden = !hermes),
+      () => { connections = null },
+    )
     shown = items
     deliver.textContent = shown.length ? "表示中の" + shown.length + "件をチャットに送る" : "チャットに送る"
     deliver.disabled = !shown.length
@@ -214,7 +228,7 @@ export async function showPhrases() {
     // The initial choice follows the contents. Explicit filters stay put after editing a row.
     const scopes = [
       ["learning", "学習中"],
-      ["due", "復習待ち"],
+      ["due", "うち復習待ち"],
       ["waiting", "候補"],
       ["total", "すべて"],
     ]
@@ -258,7 +272,6 @@ export async function showPhrases() {
     if (viaPager) filters.scrollIntoView({ block: "nearest" })
   }
   function find() {
-    lastQuery = search.value.trim()
     load().catch((e) => {
       if (!signal.aborted) say(e.message, true)
     })

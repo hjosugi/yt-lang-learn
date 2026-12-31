@@ -2,6 +2,54 @@ import { action, api, clock, el, modal, onPage, say } from "./app.js"
 import { compareScenes } from "./scenes.js"
 import { icon, passagePlayer, preloadNext, selectedSpan, stopSound } from "./player.js"
 
+// Save a ratio rather than pixels so a narrower window still fits both panes.
+function splitReader(body, dock) {
+  const key = "ytll-reader-width"
+  const divider = el("div.reader-divider", {
+    role: "separator", tabIndex: 0, "aria-orientation": "vertical", "aria-label": "字幕と動画の幅",
+    "aria-valuemin": "35", "aria-valuemax": "74", "aria-controls": "reader-text",
+    title: "ドラッグか左右キーで幅を変更。ダブルクリックで元に戻す",
+  })
+  body.id = "reader-text"
+  const layout = el("div.reader-layout", {}, body, divider, dock)
+  let width = 68
+  function resize(value, save = false) {
+    width = Math.max(35, Math.min(74, Math.round(value)))
+    layout.style.setProperty("--text-width", width + "fr")
+    layout.style.setProperty("--video-width", (100 - width) + "fr")
+    divider.setAttribute("aria-valuenow", width)
+    divider.setAttribute("aria-valuetext", "字幕 " + width + "%、動画 " + (100 - width) + "%")
+    if (save) {
+      try { localStorage.setItem(key, width) } catch { /* private browsing */ }
+    }
+  }
+  try { resize(Number(localStorage.getItem(key)) || width) } catch { resize(width) }
+  divider.onpointerdown = (event) => {
+    if (event.button !== 0) return
+    divider.setPointerCapture(event.pointerId)
+    layout.classList.add("resizing")
+  }
+  divider.onpointermove = (event) => {
+    if (!divider.hasPointerCapture(event.pointerId)) return
+    const rect = layout.getBoundingClientRect()
+    const gap = divider.offsetWidth
+    resize(100 * (event.clientX - rect.left - gap / 2) / (rect.width - gap))
+  }
+  divider.onlostpointercapture = () => {
+    layout.classList.remove("resizing")
+    resize(width, true)
+  }
+  divider.ondblclick = () => resize(68, true)
+  divider.onkeydown = (event) => {
+    const value = { ArrowLeft: width - 2, ArrowRight: width + 2, Home: 35, End: 74, Enter: 68 }[event.key]
+    if (value == null) return
+    event.preventDefault()
+    event.stopPropagation()
+    resize(value, true)
+  }
+  return layout
+}
+
 function parseClock(value) {
   const source = value.trim().normalize("NFKC")
   if (!/^(?:\d{1,5}:){0,2}\d{1,5}(?:\.\d{1,3})?$/.test(source)) return null
@@ -116,27 +164,37 @@ export async function reader(root, video, offline, at) {
       const phrase = selection || item.text
       const found = item.notes?.find((n) => n.phrase === phrase)
       if (found) return showNote(found)
-      busy.hidden = false
-      try {
-        const note = await api("/api/videos/" + id + "/explain", {
-          start: item.start,
-          end: item.end,
-          phrase,
-          context: item.text,
-        })
+      const close = modal("Muse で解説", [
+        el("p", { dir: "auto" }, phrase),
+        el("p.note", {}, "選んだ表現と前後の字幕を Muse Code に送ります。契約の利用枠を使います。"),
+      ], action("送信して解説を作る", async () => {
+        close()
         if (saved !== current || !root.isConnected) return
-        const slot = current.item.instances?.[current.item.occurrence] ?? current.item
-        slot.notes = item.notes = [...(item.notes || []), note]
-        slot.tr = item.tr = note.translation || item.tr
-        YtllTime.paint(current.row.querySelector(".translated"), item.tr || "—", [], search.value.trim())
-        updateSelection(selection)
-      } finally {
-        busy.hidden = true
-      }
+        await requestNote(saved, item, phrase)
+      }, true))
     },
     false,
     true,
   )
+  async function requestNote(saved, item, phrase) {
+    busy.hidden = false
+    try {
+      const note = await api("/api/videos/" + id + "/explain", {
+        start: item.start,
+        end: item.end,
+        phrase,
+        context: item.text,
+      })
+      if (saved !== current || !root.isConnected) return
+      const slot = current.item.instances?.[current.item.occurrence] ?? current.item
+      slot.notes = item.notes = [...(item.notes || []), note]
+      slot.tr = item.tr = note.translation || item.tr
+      YtllTime.paint(current.row.querySelector(".translated"), item.tr || "—", [], search.value.trim())
+      updateSelection(selection)
+    } finally {
+      busy.hidden = true
+    }
+  }
   explain.title = "選んだ表現と前後の字幕を Muse Code に送ります。保存済みの解説は再利用します。"
   let selection = "",
     selecting = false
@@ -153,15 +211,25 @@ export async function reader(root, video, offline, at) {
       const ms = position.value.trim() ? parseClock(position.value) : (current?.scene.start ?? null)
       if (ms === null) throw new Error("分:秒 または 時:分:秒 で指定してください。")
       search.value = ""
-      await load({ at: ms })
+      const value = position.value.trim().normalize("NFKC")
+      await load({ at: ms, precision: value && !value.includes(".") ? "second" : "exact" })
     },
     false,
     true,
   )
-  const previous = action("前の区間", () => step(-1, true), false, true)
-  const next = action("次の区間", () => step(1, true), false, true)
-  previous.classList.add("prev-line")
-  next.classList.add("next-line")
+  function navigation(play) {
+    function move(name, label, delta, disabled) {
+      const button = action(icon(name), () => step(delta, true))
+      button.classList.add(delta < 0 ? "prev-line" : "next-line")
+      button.title = label
+      button.setAttribute("aria-label", label)
+      button.disabled = disabled
+      return button
+    }
+    const at = page.offset + index
+    return el("div.reader-controls", { role: "group", "aria-label": "区間の再生" },
+      move("back", "前の区間", -1, at === 0), play, move("forward", "次の区間", 1, at + 1 >= page.count))
+  }
   const save = action(
     "フレーズに保存",
     async () => {
@@ -206,7 +274,7 @@ export async function reader(root, video, offline, at) {
   const strip = el("div.bar.reader-fields", {}, search, format, mode, jumpBar)
   const dock = el("div.reader-dock", {}, player, hand, busy, help)
   const body = el("div.reader-body", {}, list, pager)
-  root.replaceChildren(strip, el("div.reader-layout", {}, body, dock))
+  root.replaceChildren(strip, splitReader(body, dock))
 
   function showNote(note) {
     help.hidden = !note
@@ -254,7 +322,13 @@ export async function reader(root, video, offline, at) {
     const next = parent.instances?.[parent.occurrence + 1] ?? page.rows[index + 1]
     if (next) preloadNext(id, next)
   }
-  follow.onchange = preload
+  follow.onchange = () => {
+    if (follow.checked && preferences.loop) player.querySelector(".loop")?.click()
+    preload()
+  }
+  player.addEventListener("click", (event) => {
+    if (event.target.closest(".loop") && preferences.loop) follow.checked = false
+  })
 
   function scrollToScene(row) {
     if (getComputedStyle(dock).gridRowStart !== "auto" && dock.getBoundingClientRect().bottom > innerHeight) {
@@ -284,6 +358,8 @@ export async function reader(root, video, offline, at) {
     dock.style.setProperty("--dock-row", String(i + 2))
     if (document.activeElement !== position) position.value = ""
     position.placeholder = clock(scene.start)
+    const practice = root.closest(".video-detail")?.querySelector('.mode-nav a[href^="#practice/"]')
+    if (practice) practice.href = "#practice/" + id + "/" + scene.start
     const positionLink = "#read/" + id + "/" + scene.start
     if (location.hash.startsWith("#read/" + id) && location.hash !== positionLink)
       history.replaceState(history.state, "", positionLink)
@@ -296,6 +372,7 @@ export async function reader(root, video, offline, at) {
       row.classList.toggle("reading", ms >= scene.start && ms < scene.end)
     }
     const controls = passagePlayer(scene, offline, {
+      navigation,
       tick,
       warm: true,
       exact: true,
@@ -309,12 +386,6 @@ export async function reader(root, video, offline, at) {
     })
     current = { item: parent, row, scene, transport: controls }
     updateSelection("")
-    function enable(button, disabled) {
-      button.disabled = disabled
-      button.setAttribute("aria-disabled", String(disabled))
-    }
-    enable(previous, page.offset === 0 && i === 0)
-    enable(next, page.offset + i + 1 >= page.count)
     const modeLabel = !offline
       ? "YouTube"
       : !scene.words?.length
@@ -331,7 +402,7 @@ export async function reader(root, video, offline, at) {
       ),
     )
     player.replaceChildren(heading, controls.node)
-    hand.replaceChildren(el("div.bar", {}, previous, next))
+    hand.replaceChildren()
     if (parent.instances) {
       const choices = dropdown(
         "繰り返しの位置",
@@ -430,7 +501,7 @@ export async function reader(root, video, offline, at) {
     status.textContent = range + "　元の字幕 " + page.total.toLocaleString("ja-JP") + "区間"
     if (page.rows.length) {
       select(page.index, play)
-      if (!play && current && params.at !== undefined && getComputedStyle(dock).gridRowStart !== "auto")
+      if (!play && current && params.at !== undefined)
         scrollToScene(current.row)
     } else list.append(el("li.empty", {}, search.value ? "一致する字幕はありません。" : "字幕は準備中です。"))
   }

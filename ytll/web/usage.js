@@ -222,3 +222,44 @@ export function planUsage(providers, ai, syncTranslator) {
   }
   return { section, load, select, limitsFor }
 }
+
+export const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
+
+export function usageNote() {
+  return el("p.note", {}, "翻訳の前後で比べたアカウント全体の使用率です。同じ時間に他のアプリで使った分も含みます。")
+}
+
+function increase(points) {
+  if (points === 0) return "表示上の変化なし"
+  return (points < 0.1 ? "0.1ポイント未満" : "+" + Number(points.toFixed(1)) + "ポイント")
+}
+
+export function usageLines(groups) {
+  return el("ul", {}, ...groups.map(({ provider, batches, windows }) => {
+    const changes = Object.entries(windows).map(([label, { points, measured }]) =>
+      label + " " + increase(points) + (measured < batches ? "（計測できた分のみ）" : ""))
+    return el("li", {}, providers[provider] + "　", changes.join("　") || "使用率を比較できませんでした")
+  }))
+}
+
+export function videoUsage({ total, latest, started }) {
+  return el("section.stack.tight", {},
+    el("div.bar.apart", {}, el("h2", {}, "この動画の字幕翻訳中の使用率の変化"),
+      el("a", { href: "#settings/usage" }, "プランの残りを確認")),
+    usageNote(),
+    el("strong", {}, "動画の合計"), usageLines(total),
+    latest.length ? el("div", {},
+      el("strong", {}, "うち直近の全編翻訳"), "　" + day(started) + " 開始", usageLines(latest)) : null)
+}
+
+export function recentUsage(rows) {
+  return el("section.stack.tight", {},
+    el("div.bar.apart", {}, el("h2", {}, "最近の字幕翻訳中の使用率の変化"),
+      el("a", { href: "#history" }, "視聴履歴から探す")),
+    usageNote(),
+    el("ul.usage-history", {}, ...rows.map((row) =>
+      el("li", {},
+        el("div", {}, el("a", { href: "#visits/" + row.id }, row.title || row.id),
+          el("p.note", {}, day(row.updated) + " 更新")),
+        el("div", {}, el("strong", {}, "動画の合計"), usageLines(row.total))))))
+}

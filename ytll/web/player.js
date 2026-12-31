@@ -2,6 +2,9 @@
 import { action, clock, el, link, say, watch } from "./app.js"
 
 const paths = {
+  folder: "M2 7V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 10h20",
+  back: "M5 5v14m14-14L8 12l11 7z",
+  forward: "M19 5v14M5 5l11 7-11 7z",
   play: "M7 4v16l13-8z",
   pause: "M7 5v14M17 5v14",
   replay: "M3 4v6h6M4 10a8.5 8.5 0 1 1 1.5 8",
@@ -338,6 +341,7 @@ export function transport(
     exact = false,
     prefs = {},
     staged = false,
+    navigation,
     onDispose,
   } = {},
 ) {
@@ -417,7 +421,7 @@ export function transport(
     go.title = text
     go.setAttribute("aria-label", text)
     go.replaceChildren(icon(playing ? "pause" : "play"))
-    if (!offline) go.append("再生")
+    if (!offline && !navigation) go.append("再生")
   }
   function stop() {
     cancelAnimationFrame(frame)
@@ -572,8 +576,9 @@ export function transport(
       graph.draw(audio.currentTime / (audio.duration || 1))
     })
     observer.observe(wave)
+    if (navigation) container.append(navigation(go))
     container.append(
-      el("div.transport-main", {}, go, track, label),
+      el("div.transport-main", {}, navigation ? null : go, track, label),
       el("div.transport-tools", {}, range, el("div.transport-buttons", {}, restart, speed, loop), external),
       audio,
     )
@@ -586,9 +591,13 @@ export function transport(
           })
       })
   } else {
-    go.append("再生")
-    go.classList.add("online")
-    container.append(el("div.transport-tools", {}, go, range, external), source)
+    if (navigation) {
+      container.append(navigation(go), source, el("div.transport-tools", {}, range, external))
+    } else {
+      go.append("再生")
+      go.classList.add("online")
+      container.append(el("div.transport-tools", {}, go, range, external), source)
+    }
   }
   container.controller = controls
   return controls

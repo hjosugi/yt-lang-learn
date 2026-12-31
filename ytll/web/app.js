@@ -1,5 +1,5 @@
-import { storage } from "./storage.js"
-import { planUsage } from "./usage.js"
+import { storage, saveLocations, driveProgress } from "./storage.js"
+import { planUsage, providers, recentUsage, usageLines, usageNote } from "./usage.js"
 import { practice, showReview, stopSound } from "./listen.js"
 import { showHistory } from "./videos.js"
 import { showPhrases } from "./phrases.js"
@@ -10,6 +10,27 @@ export const onPage = () => ({ signal: page.signal })
 
 const main = document.getElementById("main")
 const message = document.getElementById("message")
+
+let pendingList, listRequest = 0
+const disconnected = "サーバーに接続できませんでした。自動で再確認します。"
+const checkServer = ytllWatchServer(async () => {
+  const response = await fetch("/api/health", {
+    headers: { "X-YTLL": "1" }, cache: "no-store", signal: AbortSignal.timeout(3000),
+  })
+  return response.ok ? response.json() : null
+}, (result) => {
+  if (result && pendingList) {
+    const { retry, signal } = pendingList
+    pendingList = null
+    if (!signal.aborted) retry().catch((error) => {
+      if (!signal.aborted) say(error.message, true)
+    })
+  }
+  const failure = main.querySelector("[data-connection-failure]")
+  if (result && failure) failure.textContent = "サーバーに再接続しました。ページを読み込み直せます。"
+  if (result && !message.hidden && message.hasAttribute("data-connection-failure"))
+    say("サーバーに再接続しました。もう一度操作してください。", false, true)
+})
 
 /** el("p.note", {title: "…"}, "text", child) — text is always text, never HTML. */
 function el(tag, props = {}, ...children) {
@@ -25,6 +46,21 @@ function el(tag, props = {}, ...children) {
   return node
 }
 
+// Re-run only the latest interrupted list query on this page. Writes need a deliberate retry.
+export async function readList(path, retry) {
+  const request = ++listRequest
+  const { signal } = onPage()
+  pendingList = null
+  try {
+    return await api(path)
+  } catch (error) {
+    if (signal.aborted || request !== listRequest) return null
+    if (error.message !== disconnected) throw error
+    pendingList = { retry, signal }
+    return null
+  }
+}
+
 async function api(path, body) {
   let response
   const signal = page.signal
@@ -37,7 +73,8 @@ async function api(path, body) {
     })
   } catch (error) {
     if (signal.aborted) throw error
-    throw new Error("このPCの端末で ytll serve を実行し、サーバーが起動したらもう一度お試しください。")
+    checkServer()
+    throw new Error(disconnected)
   }
   const value = await response.json()
   if (!response.ok) throw new Error(value.error)
@@ -49,7 +86,8 @@ async function api(path, body) {
 let fading
 function say(text, failed = false, stay = failed) {
   clearTimeout(fading)
-  message.querySelector("p").textContent = failed ? `できませんでした。${text}` : text
+  message.toggleAttribute("data-connection-failure", text === disconnected)
+  message.querySelector("p").textContent = failed && text !== disconnected ? `できませんでした。${text}` : text
   message.hidden = !text
   message.classList.toggle("failed", failed)
   const place = document.querySelector(".modal.show .modal-body") ?? document.body
@@ -75,7 +113,7 @@ function action(label, work, primary = false, small = false) {
         try {
           await work(button)
         } catch (error) {
-          say(error.message, true)
+          if (error.name !== "AbortError") say(error.message, true)
         } finally {
           button.disabled = button.getAttribute("aria-disabled") === "true"
         }
@@ -140,6 +178,8 @@ function choice(title, name, options, current, changed) {
 
 /** Opens a dialog and returns the function that closes it. */
 function modal(title, body, button) {
+  stopSound()
+  say("")
   const box = el(
     "div.modal",
     { tabIndex: -1, "aria-labelledby": "modal-title" },
@@ -203,7 +243,8 @@ const link = (href, text) => el("a", { href, target: "_blank", rel: "noreferrer"
 const STATES = { cancelled: "キャンセル済み", cancelling: "停止中", saving: "保存中", paused: "一時停止中", waiting: "待機中", running: "作成中", done: "完了", failed: "失敗" }
 
 async function showExports() {
-  const jobs = await api("/api/exports")
+  const { jobs, recent, pending } = await api("/api/exports?view=usage")
+  const files = await api("/api/exports/drive")
   const takeout = jobs.find((job) => job.mode === "takeout")
   const paused = takeout?.state === "paused"
   const actions = (job) => {
@@ -219,6 +260,34 @@ async function showExports() {
       button("一覧から外す", "/cancel", { dismiss: true }),
     )
   }
+  const finished = (job) => ["done", "cancelled"].includes(job.state)
+  const jobList = (jobs) =>
+    jobs.length
+      ? el(
+          "ul.jobs",
+          {},
+          ...jobs.map((job) =>
+            el(
+              "li",
+              {},
+              el(job.state === "failed" ? "span.failed" : "span", {},
+                job.path && job.state === "done" ? "PCへの保存完了" : STATES[job.state]),
+              el(
+                "div",
+                {},
+                el("h2", {}, job.mode === "full"
+                  ? el("a", { href: "#visits/" + job.video_id }, job.title || job.video_id)
+                  : job.title || job.video_id),
+                job.mode === "takeout" ? null : el("p.note", {}, job.mode === "full" ? "全編の字幕と翻訳" : job.mode ? "字幕の作成" : "動画の書き出し"),
+                el("p.note", {}, job.path || job.message),
+                job.usage?.length ? el("div.stack.tight", {},
+                  el("strong", {}, "今回の全編翻訳中の使用率の変化"), usageLines(job.usage), usageNote()) : null,
+              ),
+              actions(job),
+            ),
+          ),
+        )
+      : ""
   main.replaceChildren(
     el(
       "div.bar.apart",
@@ -231,35 +300,16 @@ async function showExports() {
           })
         : null,
     ),
-    jobs.length
-      ? el(
-          "ul.jobs",
-          {},
-          ...jobs.map((job) =>
-            el(
-              "li",
-              {},
-              el(job.state === "failed" ? "span.failed" : "span", {}, STATES[job.state]),
-              el(
-                "div",
-                {},
-                el("h2", {}, job.title || job.video_id),
-                job.mode === "takeout" ? null : el("p.note", {}, job.mode === "full" ? "全編の字幕と翻訳" : job.mode ? "字幕の作成" : "動画の書き出し"),
-                el("p.note", {}, job.path || job.message),
-              ),
-              actions(job),
-            ),
-          ),
-        )
-      : el(
-          "p",
-          {},
-          "動いている作業はありません。「視聴履歴」で「保存・管理」から「字幕付きの動画を作る」を選ぶと、進み具合がここに出ます。",
-        ),
+    jobList(jobs.filter((job) => !finished(job))),
+    driveProgress(files),
+    jobList(jobs.filter(finished)),
+    jobs.length || files.length ? "" : el("p", {},
+      "動いている作業はありません。「視聴履歴」で「保存・管理」から「字幕付きの動画を作る」を選ぶと、進み具合がここに出ます。"),
+    recent.length ? recentUsage(recent) : "",
   )
-  if (jobs.some((job) => ["waiting", "running", "cancelling", "saving"].includes(job.state))) {
+  if (pending || files.some((f) => f.enabled && !f.uploaded && !f.error) || jobs.some((job) => ["waiting", "running", "cancelling", "saving"].includes(job.state))) {
     const timer = setInterval(() => {
-      if (location.hash === "#exports" && !document.querySelector(".modal, .jobs :focus, .jobs button:hover")) open()
+      if (location.hash === "#exports" && !document.querySelector(".modal, .jobs :focus, .jobs button:hover, .drive :focus, .drive a:hover")) open()
     }, 1500)
     page.signal.addEventListener("abort", () => clearInterval(timer), { once: true })
   }
@@ -287,14 +337,13 @@ const LANGUAGES = {
 }
 
 async function showSettings() {
-  const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
   if (location.hash === "#settings/usage") {
     const usage = planUsage(providers)
     main.replaceChildren(usage.section)
     window.scrollTo(0, 0)
     return usage.load()
   }
-  const [{ settings }, { git, hermes, models, local_installed: installed }] = await Promise.all([
+  const [{ settings, default_folder: fallback, drive_folder: remote }, { git, hermes, models, local_installed: installed }] = await Promise.all([
     api("/api/ping"), api("/api/connections"),
   ])
   const field = (name, label, control, note) => {
@@ -460,7 +509,9 @@ async function showSettings() {
           control.closest(".field").hidden = ["missing", "login"].includes(check)
         }
         const item = el("p", {}, methods[name] + "　" + labels[check])
-        if (paused.includes(name)) item.append(el("span.failed", { "data-paused": name }, "　翻訳を休止中です。", issues[name], "試訳が成功すると再開します。"))
+        if (paused.includes(name)) item.append(el("span.failed", { "data-paused": name },
+          changed ? "　この接続先で前回の翻訳に失敗しました。" : "　翻訳を休止中です。",
+          issues[name], changed ? "" : "試訳が成功すると再開します。"))
         if (check === "login") item.append("　端末で ", el("code", {}, name === "codex" ? "codex login" : "claude auth login"), " を実行してください。")
         if (check === "missing" && name === "muse") item.append("　端末で muse を使えるようにしてください。")
         if (check === "missing" && name !== "muse") item.append("　", link({
@@ -480,10 +531,12 @@ async function showSettings() {
       if (version === request) state.textContent = subject + "を確認できません。もう一度お試しください。"
     })
     const retry = action(subject + "を更新", checkStatus, false, true)
-    translation.append(dirty, result, el("div.bar", {}, test, retry, reset))
+    translation.append(dirty, result)
     if (ai !== "local") translation.append(
-      el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"),
-      number("ai_ahead_min", "先読み時間（分・即時保存）", 60))
+      el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"))
+    translation.append(el("div.bar", {}, test, retry, reset))
+    if (ai !== "local") translation.append(
+      number("ai_ahead_min", "何分先まで訳すか", 60, "再生位置からの分数です。変更するとすぐに保存します。"))
     checkStatus()
   }
   if (draft.ai === "local" && !supportsLocal(settings)) {
@@ -535,7 +588,7 @@ async function showSettings() {
     countSelected()
     try {
       settings.history_skip = (await api("/api/settings", { history_skip: codes.join(",") })).history_skip
-      say("設定を保存しました。")
+      count.textContent += "　保存済み"
     } catch (error) {
       for (const box of boxes) box.checked = keeps(box.dataset.language)
       countSelected()
@@ -545,13 +598,14 @@ async function showSettings() {
     }
   }
   const saving = storage(settings, git, flag)
+  const destinations = saveLocations(settings, fallback, remote)
   const form = el(
     "form.settings",
     {},
     group(
       "学習",
-      pick("native", "自分の言語", LANGUAGES, "外国語の動画に、この言語の訳が付きます。"),
-      pick("learning", "学ぶ言語", LANGUAGES, "自分の言語の動画には、この言語の訳が付きます。"),
+      pick("native", "自分の言語", LANGUAGES, "翻訳を使うとき、外国語の字幕をこの言語に訳します。"),
+      pick("learning", "学ぶ言語", LANGUAGES, "自分の言語の字幕を訳すときの訳先です。"),
       field(
         "level",
         "学ぶ言語のレベル",
@@ -567,7 +621,7 @@ async function showSettings() {
       flag(
         "speakers",
         "声で話者を聞き分ける",
-        "動画の音声を一時的に取得し、このPCの中で判定します。初回に約32 MBのモデルを取得します。",
+        "字幕に話者の名前と色を付けます。音声を一時的に取得し、このPCで判定します。初回に約32 MBのモデルを取得します。",
       ),
     ),
     group(
@@ -585,29 +639,30 @@ async function showSettings() {
       pick(
         "asr",
         "音声認識",
-        { ahead: "見ている位置から順に、全編の字幕を作る", off: "使わない" },
-        "認識に使う音声は、終わると削除します。",
+        { ahead: "全編の字幕を作る", off: "使わない" },
+        "再生中の位置から優先します。認識に使った音声は処理後に削除します。",
       ),
       pick("asr_model", "精度と速さ", {
-        auto: "自動 (急ぐときは速さ、余裕があれば精度)",
-        small: "精度を優先 (small)",
-        base: "速さを優先 (base)",
-        tiny: "最も軽い (tiny)",
-      }),
+        auto: "自動",
+        small: "精度優先",
+        base: "速さ優先",
+        tiny: "最軽量",
+      }, el("span", {id: "asr-model-note"})),
       number("asr_ahead_min", "優先して認識する範囲（分）", 60, "再生位置からこの分数だけ先までを優先し、その後に残りを処理します。"),
     ),
+    destinations,
     saving,
     group(
       "Hermes でフレーズを送る",
+      hermes ? null : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
       el("p", {}, "保存したフレーズと訳、メモ、動画リンクを Telegram などに送れます。送信に AI は使いません。"),
       text("hermes_to", "フレーズの送り先", "telegram", "例　telegram、discord:チャンネルID"),
       text("hermes_host", "送信に使う PC", "このPC", "このPCなら空欄。別のPCならパスワードなしで接続できる SSH の接続先を入力します。"),
-      el("p", {}, el("a", { href: "#phrases" }, "フレーズを開く"), " → 「チャットに送る」で件数と宛先を確認します。"),
+      !hermes ? null : el("p", {}, el("a", { href: "#phrases" }, "フレーズを開く"), " → 「チャットに送る」で件数と宛先を確認します。"),
       el("details", {}, el("summary", {}, "初めてチャットに接続する"),
         el("ol.steps", {},
           el("li", {}, "送信に使う PC の端末で ", el("code", {}, "hermes gateway setup"), " を実行し、チャットを接続します。"),
           el("li", {}, el("code", {}, "hermes send --list"), " で送り先を確認し、上の欄に入力します。"))),
-      hermes ? null : el("p.note", {}, "このPCに Hermes Agent が見つかりません。"),
       el("details", {}, el("summary", {}, "Hermes との会話で復習するには"),
         el("p", {}, "このPCの端末で一度 ", el("code", {}, "ytll hermes"), " を実行します。Hermes に「保存したフレーズから聞き取り問題を出して」と頼めます。")),
       el("p.note", {}, "字幕を翻訳する場合は「翻訳方法」で Hermes Agent を選びます。チャットへの接続は不要です。"),
@@ -615,7 +670,7 @@ async function showSettings() {
   )
   form.addEventListener("change", async (event) => {
     const field = event.target
-    if (saving.contains(field) || !field.reportValidity()) return
+    if (saving.contains(field) || destinations.contains(field) || !field.reportValidity()) return
     if (field.dataset.language) return saveHistory()
     const { name } = field
     const value = field.type === "checkbox" ? (field.checked ? "on" : "off") : field.value
@@ -635,9 +690,10 @@ async function showSettings() {
       Object.assign(settings, saved)
       if (field.type !== "checkbox") field.value = saved[name]
       if (name === "theme") YtllTheme.set(saved.theme)
-      if (name === "asr") adjustAsr()
+      if (name === "asr" || name === "asr_model") adjustAsr()
       if (translator) {
-        Object.assign(draft, saved)
+        if (language) Object.assign(draft, { native: saved.native, learning: saved.learning })
+        else Object.assign(draft, saved)
         usage.select(settings.ai)
         if (draft.ai === "local" && !supportsLocal(settings)) draft.ai = "off"
         const focused = field === document.activeElement
@@ -645,8 +701,15 @@ async function showSettings() {
         translation.disabled = false
         if (focused) form.elements.namedItem(name)?.focus()
       }
-      if (name === "ai_ahead_min") say("先読み時間を" + saved[name] + "分に変更しました。")
-      else say(language && values.ai === "off" ? "この言語では端末内翻訳が使えないため、翻訳をオフにしました。" : "設定を保存しました。")
+      const label = form.querySelector('label[for="' + field.id + '"]')?.firstChild?.textContent
+      const container = field.closest("fieldset")
+      if (container) {
+        const saved = container.querySelector(".saved-field") || el("p.note.saved-field", { role: "status" })
+        container.append(saved)
+        saved.textContent = language && values.ai === "off"
+          ? "この言語では端末内翻訳が使えないため、翻訳をオフにしました。"
+          : (label || "変更した項目") + "を保存しました。"
+      }
     } catch (error) {
       if (field.type === "checkbox") field.checked = settings[name] === "on"
       else field.value = settings[name]
@@ -656,25 +719,24 @@ async function showSettings() {
     }
   })
   form.addEventListener("submit", (event) => event.preventDefault())
-  const sections = el("nav.jump.bar", { "aria-label": "設定項目" })
-  for (const section of form.children) {
-    const title = section.querySelector("legend").textContent.split(" ")[0]
-    section.tabIndex = -1
-    sections.append(el("button", { type: "button", onclick: () => {
-      if (section === usage.section) usage.load()
-      section.focus({ preventScroll: true })
-      section.scrollIntoView({ block: "start" })
-    } }, section === saving ? "保存・Git" : title))
-  }
   const adjustAsr = () => {
+    form.querySelector("#asr-model-note").textContent = {
+      auto: "再生に追いつくまでは速さを、余裕があるときは精度を優先します。",
+      small: "時間をかけて、聞き間違いを減らします（small）。",
+      base: "処理を速めて、字幕が出るまでの待ち時間を短くします（base）。",
+      tiny: "PCの負荷を抑えます。聞き間違いが増えることがあります（tiny）。",
+    }[settings.asr_model]
+    form.elements.namedItem("asr").closest(".field").querySelector(".note").hidden = settings.asr === "off"
     for (const name of ["asr_model", "asr_ahead_min"])
       form.elements.namedItem(name).closest(".field").hidden = settings.asr === "off"
   }
   adjustAsr()
-  main.replaceChildren(el("h1", {}, "設定"), sections, form)
-  if (location.hash === "#settings/translation") {
-    translation.focus({preventScroll:true})
-    translation.scrollIntoView({block:"start",behavior:"instant"})
+  main.replaceChildren(el("h1", {}, "設定"), form)
+  if (["#settings/translation", "#settings/storage"].includes(location.hash)) {
+    const target = location.hash === "#settings/storage" ? destinations : translation
+    target.tabIndex = -1
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: "start", behavior: "instant" })
   }
 }
 
@@ -697,7 +759,7 @@ async function open() {
   const route = location.hash.match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = ["#settings/translation", "#settings/usage"].includes(location.hash) ? "settings" : video
+  const name = ["#settings/translation", "#settings/usage", "#settings/storage"].includes(location.hash) ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)
@@ -713,13 +775,21 @@ async function open() {
   } catch (error) {
     if (active.signal.aborted) return
     main.replaceChildren(el("div.stack", {},
-      el("p.failed", {role:"alert"}, error.message),
+      error.message === disconnected
+        ? el("p", { role: "alert", "data-connection-failure": "" }, error.message)
+        : el("p.failed", {role:"alert"}, error.message),
       el("div.bar", {}, action("もう一度読み込む", open))))
   } finally {
     if (!active.signal.aborted) main.removeAttribute("aria-busy")
   }
 }
 
+const serverHelp = document.querySelector("#server-help details")
+serverHelp.addEventListener("toggle", () => {
+  const header = serverHelp.closest("header")
+  if (serverHelp.open && header.scrollHeight > header.clientHeight)
+    header.scrollTop = serverHelp.offsetTop
+})
 const menu = document.querySelector(".menu-toggle")
 const nav = document.getElementById("site-links")
 function toggleMenu(open) {

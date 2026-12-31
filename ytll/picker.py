@@ -10,7 +10,7 @@ from pathlib import Path
 _active = threading.Lock()
 
 
-def choose(raw: str) -> str:
+def choose(raw: str, title: str = "学習記録の保存先") -> str:
     if not _active.acquire(blocking=False):
         raise ValueError("開いているフォルダー選択画面を確認してください。")
     try:
@@ -23,7 +23,7 @@ def choose(raw: str) -> str:
             if not executable or not Path(executable).is_file():
                 continue
             result = subprocess.run(
-                [executable, "-I", __file__, str(start)],
+                [executable, "-I", __file__, str(start), title],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -38,7 +38,7 @@ def choose(raw: str) -> str:
         _active.release()
 
 
-def dialog(start):
+def dialog(start, title):
     try:
         import gi
 
@@ -49,11 +49,9 @@ def dialog(start):
 
         root = Tk()
         root.withdraw()
-        return filedialog.askdirectory(title="学習記録の保存先", initialdir=start)
+        return filedialog.askdirectory(title=title, initialdir=start)
     loop = GLib.MainLoop()
-    picker = Gtk.FileChooserNative.new(
-        "学習記録の保存先", None, Gtk.FileChooserAction.SELECT_FOLDER, "選択", "キャンセル"
-    )
+    picker = Gtk.FileChooserNative.new(title, None, Gtk.FileChooserAction.SELECT_FOLDER, "選択", "キャンセル")
     picker.set_current_folder(Gio.File.new_for_path(start))
     selected = ""
 
@@ -72,4 +70,4 @@ def dialog(start):
 
 
 if __name__ == "__main__":
-    print(json.dumps(dialog(sys.argv[1])))
+    print(json.dumps(dialog(*sys.argv[1:])))

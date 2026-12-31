@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS videos(
   duration INTEGER NOT NULL DEFAULT 0, lang TEXT NOT NULL DEFAULT '', live TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT '', checked_at INTEGER NOT NULL DEFAULT 0,
   tracks TEXT NOT NULL DEFAULT '{}', added_at INTEGER NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS translation_usage(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, job INTEGER NOT NULL,
+  provider TEXT NOT NULL, batches INTEGER NOT NULL, windows TEXT NOT NULL, updated INTEGER NOT NULL,
+  PRIMARY KEY(video_id,job,provider));
 CREATE TABLE IF NOT EXISTS watches(
   id INTEGER PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   started_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
@@ -107,9 +111,17 @@ CREATE TABLE IF NOT EXISTS lesson_cards(
   video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
   phrase_id INTEGER REFERENCES phrases(id) ON DELETE CASCADE,
   data TEXT NOT NULL, graded INTEGER);
+CREATE INDEX IF NOT EXISTS lesson_by_day ON lesson_cards(day);
 CREATE INDEX IF NOT EXISTS reviews_at ON reviews(at,phrase_id);
 CREATE INDEX IF NOT EXISTS phrase_review ON reviews(phrase_id,at);
 CREATE INDEX IF NOT EXISTS phrases_due ON phrases(learning,due_at);
+CREATE TABLE IF NOT EXISTS drive_videos(
+  id INTEGER PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, remote TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+  inode INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '', drive_id TEXT NOT NULL DEFAULT '',
+  uploaded INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '', retry_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS drive_by_video ON drive_videos(video_id,uploaded);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -128,6 +140,10 @@ DEFAULTS = {
     "speakers": "on",  # tell voices apart on this machine
     "theme": "auto",  # auto | light | dark, for the pages and the extension
     "history_skip": "",  # languages of videos that leave no viewing history, such as "ja,und"
+    "subtitle_dir": "",
+    "video_dir": "",
+    "video_drive": "off",
+    "video_keep_days": 0,  # zero keeps the local video indefinitely
     "git_dir": "",  # folder of the repository that receives the notes; empty while it is not used
     "git_mode": "git",  # existing folders used Git before plain file export was available
     "git_auto": "on",
@@ -143,11 +159,12 @@ CHOICES = {
     "ai_quality": set(quality.LEVELS),
     "speakers": {"on", "off"},
     "theme": {"auto", "light", "dark"},
+    "video_drive": {"on", "off"},
     "git_mode": {"git", "local"},
     "git_auto": {"on", "off"},
     "git_history": {"on", "off"},
 }
-OPTIONAL = {"history_skip": 200, "git_dir": 400, "hermes_host": 100}  # may be empty; longest value
+OPTIONAL = {"history_skip": 200, "git_dir": 400, "subtitle_dir": 4096, "video_dir": 4096, "hermes_host": 100}
 HOST = re.compile(r"(?:[a-z0-9_][\w.-]*@)?[a-z0-9][\w.-]*", re.ASCII | re.IGNORECASE)  # never an ssh option
 UNKNOWN = "und"  # the language of a video nobody could tell
 
@@ -315,6 +332,9 @@ class Store:
                 pass  # The model and effort are checked together before any writes.
             elif key not in DEFAULTS:
                 continue
+            elif key == "video_keep_days":
+                if type(value) is not int or not 0 <= value <= 3650:
+                    raise ValueError("動画を残す日数は0〜3650の整数で指定してください。")
             elif isinstance(DEFAULTS[key], int):
                 try:
                     value = max(1, min(10 if key == "daily" else 60, int(value)))
@@ -324,6 +344,22 @@ class Store:
                 if not isinstance(value, str) or len(value) > OPTIONAL[key]:
                     raise ValueError(f"{key} の値が正しくありません")
                 value = value.strip()
+                if key in ("subtitle_dir", "video_dir") and value:
+                    label = "字幕" if key == "subtitle_dir" else "動画"
+                    if not value.startswith(("/", "~/")) or any(ord(c) < 32 for c in value):
+                        raise ValueError(
+                            f"{label}の保存先は ~/ か / から始まるフォルダーで指定してください。"
+                        )
+                    path = Path(value).expanduser()
+                    try:
+                        path.mkdir(parents=True, exist_ok=True)
+                        if not os.access(path, os.W_OK | os.X_OK):
+                            raise PermissionError
+                    except OSError as error:
+                        raise ValueError(
+                            f"{label}の保存先に書き込めません。場所と権限を確認してください。"
+                        ) from error
+                    value = str(path)
                 if key == "history_skip":
                     codes = sorted({base_lang(code.strip()) for code in value.split(",") if code.strip()})
                     if any(code != "*" and not re.fullmatch("[a-z]{2,3}", code) for code in codes):
@@ -495,17 +531,36 @@ class Store:
         return stats
 
     def history(
-        self, query: str = "", limit: int = 200, offset: int = 0, *, scope="all", order="recent"
+        self,
+        query: str = "",
+        limit: int = 200,
+        offset: int = 0,
+        *,
+        scope="all",
+        order="recent",
+        storage="all",
+        missed=False,
     ) -> list[dict]:
         settings = self.settings()
+        pc = "(media.path IS NOT NULL AND ytll_file(media.path))"
+        drive = "EXISTS(SELECT 1 FROM drive_videos d WHERE d.video_id=v.id AND d.uploaded>0)"
+        saved = f"({pc} OR {drive})"
+        files = {"all": "1", "pc": pc, "drive": drive, "saved": saved, "none": f"NOT {saved}"}
+        misses = """EXISTS(SELECT 1 FROM misses m WHERE m.video_id=v.id
+                       AND NOT EXISTS (SELECT 1 FROM resolved_misses x WHERE x.miss_id=m.id))"""
+        # As for the resume button, the closing 3% counts as the end.
+        state = """CASE WHEN w.video_id IS NULL THEN 'new'
+                    WHEN v.duration>0 AND w.furthest>=v.duration*970 THEN 'finished'
+                    ELSE 'halfway' END"""
         filters = {
             "all": "1",
-            "watched": "w.video_id IS NOT NULL",
-            "halfway": """(SELECT last_pos FROM watches WHERE video_id=v.id ORDER BY last_at DESC,id DESC LIMIT 1)
-                              BETWEEN 10001 AND CASE WHEN v.duration>0 THEN v.duration*970 ELSE 9223372036854775807 END""",
+            "halfway": f"({state})='halfway'",
+            "finished": f"({state})='finished'",
             "new": "w.video_id IS NULL",
-            "saved": "media.path IS NOT NULL AND ytll_file(media.path)",
-            "missed": "EXISTS(SELECT 1 FROM misses m WHERE m.video_id=v.id AND NOT EXISTS (SELECT 1 FROM resolved_misses x WHERE x.miss_id=m.id))",
+            # Accept the previous API's combined scopes as well.
+            "watched": "w.video_id IS NOT NULL",
+            "saved": saved,
+            "missed": misses,
         }
         ordering = {
             "recent": "last_at DESC, id",
@@ -513,7 +568,7 @@ class Store:
             "title": "title COLLATE NOCASE, id",
             "frequent": "times DESC,last_at DESC,id",
         }
-        if scope not in filters or order not in ordering:
+        if scope not in filters or order not in ordering or storage not in files:
             raise ValueError("履歴の表示条件を確認してください")
         like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._lock:  # the table of hits belongs to this one search
@@ -523,29 +578,33 @@ class Store:
                 f"""
                 WITH watched AS (
                     SELECT video_id, COUNT(*) AS times, SUM(watched_ms) AS watched_ms,
-                           MAX(last_at) AS last_at, MIN(started_at) AS first_at
+                           MAX(last_at) AS last_at, MIN(started_at) AS first_at, MAX(last_pos) AS furthest
                     FROM watches GROUP BY video_id
                 ), selected AS (
                     SELECT v.id,v.title,v.channel,v.duration,v.lang,v.source,v.live,
                            CASE WHEN ytll_lang(v.lang)=ytll_lang(?5) THEN ?6 ELSE ?5 END AS target,
                            v.rev, media.path AS media_path, COALESCE(w.times,0) AS times,
                            COALESCE(w.watched_ms,0) AS watched_ms,COALESCE(w.last_at,l.saved_at) AS last_at,
-                           w.first_at,COUNT(*) OVER() AS matches
+                           w.first_at,{state} AS viewing,COUNT(*) OVER() AS matches
                     FROM videos v LEFT JOIN watched w ON w.video_id=v.id
                     LEFT JOIN library l ON l.video_id=v.id LEFT JOIN media ON media.video_id=v.id
                     WHERE (w.video_id IS NOT NULL OR l.video_id IS NOT NULL) AND ({filters[scope]})
+                      AND ({files[storage]}) AND ({misses if missed else "1"})
                       AND (?2='' OR v.title LIKE ?1 ESCAPE '\\' OR v.channel LIKE ?1 ESCAPE '\\'
                         OR {said}
                         OR EXISTS(SELECT 1 FROM phrases p WHERE p.video_id=v.id AND (p.text LIKE ?1 ESCAPE '\\' OR p.tr LIKE ?1 ESCAPE '\\')))
                     ORDER BY {ordering[order]} LIMIT ?3 OFFSET ?4
                 )
                 SELECT s.*,
+                     (SELECT drive_id FROM drive_videos d WHERE d.video_id=s.id AND d.uploaded>0
+                       ORDER BY d.uploaded DESC,d.id DESC LIMIT 1) AS drive_id,
                      COALESCE((SELECT last_pos FROM watches WHERE video_id=s.id ORDER BY last_at DESC,id DESC LIMIT 1),0) AS last_pos,
                      COALESCE(i.units,0) AS units,
                      COALESCE(json_extract(i.translated,'$."'||s.target||'"'),0) AS translated,
                      (SELECT COUNT(*) FROM misses m WHERE m.video_id=s.id AND NOT EXISTS
                              (SELECT 1 FROM resolved_misses r WHERE r.miss_id=m.id)) AS pending,
                      (SELECT COUNT(*) FROM phrases WHERE video_id=s.id AND learning=1) AS phrases,
+                     EXISTS(SELECT 1 FROM translation_usage WHERE video_id=s.id) AS has_usage,
                      (SELECT state FROM archive_jobs WHERE video_id=s.id) AS job
                 FROM selected s LEFT JOIN video_index i ON i.video_id=s.id ORDER BY {ordering[order]}
             """,

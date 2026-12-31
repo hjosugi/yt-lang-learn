@@ -150,6 +150,29 @@ def test_new_day_before_dawn(monkeypatch, store):
     fresh = listening.lesson(store)
     assert fresh["done"] == 0 and fresh["cards"][0]["text"] == cards[0]["text"]
     assert fresh["cards"][0]["key"] != cards[0]["key"]
+    today = listening.review_day(store)
+    assert today["previous"] == [today["yesterday"]] == ["2026-01-29"]
+    before = store.rows("SELECT * FROM lesson_cards")
+    archived = listening.review_day(store, "2026-01-29")
+    assert [c["text"] for c in archived["cards"]] == [c["text"] for c in cards]
+    assert all("key" not in c for c in archived["cards"])
+    assert archived["cards"][0]["grade"] == 1 and archived["cards"][1]["grade"] is None
+    for unavailable in ("2026-01-30", "2026-01-28", []):
+        with pytest.raises(ValueError):
+            listening.review_day(store, unavailable)
+    assert store.rows("SELECT * FROM lesson_cards") == before
+    assert listening.review_day(store) == today
+
+
+def test_open_practice_at_a_subtitle_outside_the_suggestions(store):
+    seed(store)
+    store.update_settings({"daily": 1})
+    assert 50000 not in {c["start"] for c in listening.video_lesson(store, VID)}
+    cards = listening.video_lesson(store, VID, at=50000)
+    assert cards[-1]["context"] == "Did you hear that?"
+    assert cards[-1]["translation"] == "仮の訳5"
+    assert len(listening.video_lesson(store, VID, at=cards[0]["start"])) == 1
+    assert not store.rows("SELECT * FROM lesson_cards")
 
 
 def test_delayed_word_then_bookmark_reused_later(store, monkeypatch):

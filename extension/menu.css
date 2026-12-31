@@ -17,6 +17,7 @@ legend { float: none; margin-bottom: var(--space-2); }
 .places [aria-pressed=true] { border-color: var(--red-text); background: var(--tint); }
 .places [aria-pressed=true]::before { content: "✓ "; }
 nav { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+main:has(#server-state:not([data-state="up"])) :is(nav a, #translation) { display:none }
 nav button { padding: 0; background: none; border: 0; text-decoration: underline; text-underline-offset: .2em; }
 nav :is(button,a):hover { color: var(--red-text); }
 @media (width < 26rem) {

@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     text.add_argument("url")
     text.add_argument("-f", "--format", choices=("srt", "vtt", "txt"), default="srt")
     text.add_argument("--lines", choices=("both", "source", "target"), default="both")
-    text.add_argument("-o", "--output", type=Path, default=Path("."))
+    text.add_argument("-o", "--output", type=Path, help="保存先フォルダー。省略時は設定の字幕の保存先")
 
     video = sub.add_parser("video", help="字幕とコメント付きの動画を作る")
     video.add_argument("url")
@@ -260,32 +260,35 @@ def cmd_import(args) -> None:
 
 
 def cmd_sub(args) -> None:
-    from .export import TEXT_FORMATS, safe_name
+    from .export import TEXT_FORMATS, default_folder, safe_name, save_subtitles
 
     store, engine, video = open_video(args.url)
     cues = store.cues(video["id"], engine.target(video))
     if not cues:
         raise RuntimeError("字幕がまだありません。先に ytll prepare を実行してください")
-    args.output.mkdir(parents=True, exist_ok=True)
-    path = args.output / f"{safe_name(video['title'], video['id'])}.{args.format}"
-    path.write_text(TEXT_FORMATS[args.format](cues, args.lines), encoding="utf-8")
-    print(path)
+    folder = args.output or default_folder(store.settings()["subtitle_dir"])
+    name = f"{safe_name(video['title'], video['id'])}.{args.format}"
+    print(save_subtitles(folder, name, TEXT_FORMATS[args.format](cues, args.lines)))
 
 
 def cmd_video(args) -> None:
+    from . import drive
     from .export import default_folder, make_video
 
     store, engine, video = open_video(args.url)
     if args.start is not None and args.end is None or args.end is not None and args.end <= (args.start or 0):
         raise RuntimeError("--from と --to で範囲を指定してください (例 --from 10:00 --to 12:00)")
     section = (args.start or 0, args.end) if args.end is not None else None
+    settings = store.settings()
     path = make_video(
-        video, store.cues(video["id"], engine.target(video)), args.output or default_folder(),
+        video, store.cues(video["id"], engine.target(video)), args.output or default_folder(settings["video_dir"]),
         burn=args.burn, comments=args.comments, quality=args.quality, section=section,
         say=lambda message: print(f"  {message}", flush=True),
     )  # fmt: skip
     if not section:
         store.remember_media(video["id"], path)
+    if not args.output and settings["video_drive"] == "on" and store.settings()["video_drive"] == "on":
+        drive.enqueue(store, video["id"], path)
     print(path)
 
 

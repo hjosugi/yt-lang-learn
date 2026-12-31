@@ -1,4 +1,13 @@
-import { action, api, day, el, link, modal } from "./app.js"
+import { action, api, day, el, link, modal, onPage, say } from "./app.js"
+import { icon } from "./player.js"
+
+export function folderButton(label, choose) {
+  const button = action(icon("folder"), choose)
+  button.title = label
+  button.setAttribute("aria-label", label)
+  button.classList.add("choose-folder")
+  return button
+}
 
 function status(info) {
   const box = el("div.stack.tight", { role: "status" })
@@ -14,7 +23,7 @@ function status(info) {
     row("ブランチ", info.branch || "未選択")
   }
   const saved = info.snapshot
-  row("保存範囲", saved.through ? day(saved.through) + " まで保存済み　" + (saved.history ? "視聴履歴あり" : "視聴履歴なし") : "次の保存後に表示")
+  row("前回の書き出し", saved.through ? day(saved.through) + " まで保存済み　" + (saved.history ? "視聴履歴あり" : "視聴履歴なし") : "次の保存後に表示")
   box.append(facts)
   if (info.recent.length) box.append(el("details", {},
     el("summary", {}, "直近の記録", info.commit ? "　" + info.commit : ""),
@@ -29,11 +38,12 @@ function status(info) {
 export function storage(settings, info, flag) {
   let mode = settings.git_dir ? settings.git_mode : "local"
   const section = el("fieldset.storage", {}, el("legend", {}, "学習記録の保存"))
+  section.append(el("p.note", {}, "普段の学習記録はこのPCに自動で残ります。ここではフレーズ、復習結果、手直しした訳を別のフォルダーに書き出せます。"))
   const options = el("div.bar", { role: "radiogroup", "aria-label": "保存方法" })
-  const folder = el("input.form-control", {
+  const folder = el("textarea.form-control", { rows: 1, spellcheck: false,
     id: "set-git_dir", name: "git_dir", value: settings.git_dir, placeholder: "例　~/yt-notes", maxLength: 400,
   })
-  const choose = action("フォルダーを選ぶ", async () => {
+  const choose = folderButton("学習記録の保存先を選ぶ", async () => {
     const selected = await api("/api/git/choose", { git_dir: folder.value })
     if (selected.folder) {
       folder.value = selected.folder
@@ -50,7 +60,7 @@ export function storage(settings, info, flag) {
       link("https://github.com/new", "GitHub でリポジトリを作成 ↗")),
   )
   const auto = flag("git_auto", "10分ごとに自動保存", null, Boolean(settings.git_dir) && settings.git_auto === "on")
-  const history = flag("git_history", "視聴履歴も書き出す")
+  const history = flag("git_history", "視聴履歴も書き出す", "オフにしても、以前書き出した履歴は残ります。")
   auto.addEventListener("change", async () => {
     const box = auto.querySelector("input")
     if (box.checked || !settings.git_dir || settings.git_auto !== "on") return
@@ -170,9 +180,203 @@ export function storage(settings, info, flag) {
   }
   for (const item of [folder, auto, history]) item.addEventListener("input", refresh)
   section.append(options,
-    el("div.field", {}, el("label", { htmlFor: folder.id }, "記録先のフォルダー"), el("div.bar", {}, folder, choose)),
+    el("div.field", {}, el("label", { htmlFor: folder.id }, "記録先のフォルダー"), el("div.export-folder", {}, folder, choose)),
     remote, previous, el("div.bar", {}, auto, history), el("div.bar", {}, submit, cancel), result,
   )
   refresh()
   return section
+}
+
+// Export paths are independent of the directory used for Git and study notes.
+function folderInput(key, label, value, fallback) {
+  const field = el("textarea.form-control", { rows: 1,
+    id: "set-" + key, value, placeholder: fallback, maxLength: 4096, autocomplete: "off",
+    spellcheck: false, "aria-label": label,
+  })
+  const choose = folderButton(label + "を選ぶ", async () => {
+    const { folder } = await api("/api/exports/choose", { [key]: field.value.trim() || fallback })
+    if (folder) {
+      field.value = folder
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+  })
+  const row = el("div.export-folder", {}, field, choose)
+  return { field, row }
+}
+
+function driveNote(days) {
+  return days
+    ? "アップロード確認から" + days + "日後にPCの動画を削除します。Driveの動画とPCの字幕ファイルは残ります。"
+    : "アップロード後もPCの動画を残します。"
+}
+
+// Keep uncommitted destinations across in-app navigation in this tab only.
+let pendingLocations = {}
+export function saveLocations(settings, fallback, remote) {
+  const section = el("fieldset", {}, el("legend", {}, "字幕と動画の保存先"))
+  const subtitles = folderInput("subtitle_dir", "字幕の保存先", settings.subtitle_dir, fallback)
+  const videos = folderInput("video_dir", "動画の保存先", settings.video_dir, fallback)
+  const drive = el("input.form-check-input", { type: "checkbox", checked: settings.video_drive === "on" })
+  const days = el("input.form-control", {
+    id: "set-video_keep_days", type: "number", min: 0, max: 3650, required: true, value: settings.video_keep_days,
+  })
+  const remoteNote = el("p.note", {}, remote + "　このPCの rclone を使います。転送結果は「作成状況」で確認できます。")
+  const note = el("p.note")
+  const retention = el("div.field", {}, el("label", { htmlFor: days.id }, "PCに動画を残す日数"),
+    el("div.stack.tight", {}, el("div.bar", {}, days, "日（0で自動削除なし）"), note))
+  const refresh = () => {
+    remoteNote.hidden = retention.hidden = days.disabled = !drive.checked
+    note.textContent = days.validity.valid ? driveNote(days.valueAsNumber) +
+      (days.valueAsNumber ? " すでにDriveに保存した動画にも適用します。期限を過ぎた動画は次の確認時にPCから削除します。" : "") : ""
+  }
+  drive.onchange = days.oninput = refresh
+  refresh()
+  const result = el("p", { role: "status" })
+  // Another tab can change a folder via the export dialog while these settings are open.
+  let baseline = { ...settings }
+  let version = 0
+  function changes() {
+    const values = {
+      subtitle_dir: subtitles.field.value.trim(), video_dir: videos.field.value.trim(),
+      video_drive: drive.checked ? "on" : "off",
+    }
+    if (drive.checked) values.video_keep_days = days.valueAsNumber
+    return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== baseline[key]))
+  }
+  function load(saved, draft = {}) {
+    baseline = { ...saved }
+    if (!("subtitle_dir" in draft)) subtitles.field.value = saved.subtitle_dir
+    if (!("video_dir" in draft)) videos.field.value = saved.video_dir
+    if (!("video_drive" in draft)) drive.checked = saved.video_drive === "on"
+    if (!("video_keep_days" in draft)) days.value = saved.video_keep_days
+    refresh()
+  }
+  const markDraft = () => {
+    pendingLocations = changes()
+    reset.hidden = !Object.keys(pendingLocations).length
+    result.textContent = reset.hidden ? "" : "変更はまだ適用されていません。"
+  }
+  window.addEventListener("focus", async () => {
+    if (section.disabled) return
+    const request = ++version
+    try {
+      const { settings: saved } = await api("/api/ping")
+      if (request !== version || !section.isConnected) return
+      load(saved, changes())
+      markDraft()
+    } catch (error) {
+      if (section.isConnected) say(error.message, true)
+    }
+  }, onPage())
+  const reset = action("元に戻す", () => {
+    load(baseline)
+    markDraft()
+  })
+  const apply = action("保存先を適用", async () => {
+    if (drive.checked && !days.reportValidity()) return
+    ++version
+    section.disabled = true
+    try {
+      const saved = await api("/api/settings", changes())
+      Object.assign(settings, saved)
+      load(saved)
+      markDraft()
+      result.textContent = "保存先を適用しました。"
+    } finally {
+      section.disabled = false
+    }
+  }, true)
+  if (Object.keys(pendingLocations).length) {
+    load({ ...settings, ...pendingLocations })
+    baseline = { ...settings }
+  }
+  markDraft()
+  section.oninput = markDraft
+  const location = (item, label) => el("div.field", {}, el("label", { htmlFor: item.field.id }, label), item.row)
+  section.append(
+    location(subtitles, "字幕の保存先"), location(videos, "動画の保存先"),
+    el("p.note", {}, "空欄の保存先は " + fallback + " です。すでに保存したファイルは移動しません。"),
+    el("label.form-check", {}, drive, "作成した動画をGoogle Driveにも保存する"),
+    remoteNote,
+    retention, el("div.bar", {}, apply, reset, result),
+  )
+  return section
+}
+
+// Let a viewer change one destination without losing the current video or export options.
+export async function destination(kind) {
+  const { settings, default_folder: fallback, drive_folder: remote } = await api("/api/ping")
+  const movie = kind === "video"
+  const key = kind + "_dir"
+  const { field, row } = folderInput(key, movie ? "動画の保存先" : "字幕の保存先", settings[key], fallback)
+  const node = el("div.stack.tight", {},
+    el("label", { htmlFor: field.id }, "PCの保存先"), row,
+    el("p.note", {}, "変更した保存先は次回も使います。"))
+  if (movie) {
+    const summary = el("span")
+    const describe = () => {
+      summary.textContent = settings.video_drive === "on"
+        ? "Google Drive にも保存　" + remote + "　" + driveNote(settings.video_keep_days)
+        : "Google Drive への保存はオフです。"
+    }
+    describe()
+    const change = link("#settings/storage", "保存先の設定を別タブで開く ↗")
+    const refresh = async () => {
+      try {
+        const { settings: saved } = await api("/api/ping")
+        if (!node.isConnected) return
+        if (saved[key] !== settings[key]) {
+          field.value = saved[key]
+        }
+        Object.assign(settings, saved)
+        describe()
+      } catch (error) {
+        if (node.isConnected) say(error.message, true)
+      }
+    }
+    change.onclick = () => {
+      window.addEventListener("focus", refresh)
+      node.closest(".modal").addEventListener("hidden.bs.modal", () => window.removeEventListener("focus", refresh), { once: true })
+    }
+    node.append(el("p.note", {}, summary, "　", change))
+  }
+  return {
+    node,
+    get drive() { return settings.video_drive },
+    get days() { return settings.video_keep_days },
+    async apply() {
+      const value = field.value.trim()
+      if (value === settings[key]) return value || fallback
+      const saved = await api("/api/settings", { [key]: value })
+      return saved[key] || fallback
+    },
+  }
+}
+
+function driveState(file) {
+  if (file.removed) return "Driveに保存済み　PCから削除済み"
+  if (!file.enabled) return file.uploaded ? "Driveに保存済み　自動削除を停止中" : "Drive未保存　PCに保持・転送を停止中"
+  if (file.error) return file.error + "　PCの動画は削除せず、15分後に再試行します。"
+  if (!file.uploaded) return "アップロード待ち・転送中　確認が済むまでPCに残します。"
+  return file.expires ? "Driveに保存済み　PCからの削除予定　" + day(file.expires) : "DriveとPCに保存済み"
+}
+
+export function driveProgress(files) {
+  if (!files.length) return ""
+  const display = (file) => {
+    const name = (file.uploaded ? file.remote : file.path).split("/").pop()
+    return el("li", {}, file.drive_id
+      ? link("https://drive.google.com/open?id=" + encodeURIComponent(file.drive_id), name) : name,
+      el("p.note", {}, driveState(file)))
+  }
+  const saved = files.filter((file) => file.uploaded && !file.error)
+  const pending = files.filter((file) => !file.uploaded || file.error)
+  const shown = [...pending, ...saved.slice(0, 3)]
+  const expanded = Boolean(document.querySelector(".drive details[open]"))
+  return el("section.stack.drive", {}, el("div.bar", {}, el("h2", {}, "Google Drive の動画"),
+    el("a", { href: "#settings/storage" }, "保存先と日数を変更")),
+    el("ul.stack", {}, ...shown.map(display)),
+    saved.length > 3 ? el("details", { open: expanded },
+      el("summary", {}, "ほかの保存済み動画 " + (saved.length - 3) + "本"),
+      el("ul.stack", {}, ...saved.slice(3).map(display))) : null)
 }

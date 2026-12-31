@@ -158,8 +158,26 @@ def safe_name(title: str, video_id: str) -> str:
     return f"{cleaned} [{video_id}]" if cleaned else video_id
 
 
-def default_folder() -> Path:
-    return folder("YTLL_VIDEOS", Path.home() / "Videos" / "yt-lang-learn")
+def default_folder(configured: str = "") -> Path:
+    if configured:
+        return Path(configured).expanduser()
+    return folder("YTLL_VIDEOS", Path.home() / "Videos" / "yt-lang-learn").absolute()
+
+
+def save_subtitles(destination: Path, name: str, text: str) -> Path:
+    """Publish a complete file with the same collision policy as a saved movie."""
+    if not text.strip() or (name.endswith(".vtt") and text.strip() == "WEBVTT"):
+        raise ValueError("選んだ内容で保存できる字幕がまだありません。")
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ytll-", dir=destination) as work:
+            made = Path(work) / "subtitles"
+            made.write_text(text, encoding="utf-8")
+            return keep_copy(made, destination / name)
+    except OSError as error:
+        raise ValueError(
+            f"字幕を保存できません。空き容量と保存先を確認してください。{destination}"
+        ) from error
 
 
 def ffmpeg(args: list[str], cwd: str, check=None) -> None:
@@ -248,7 +266,7 @@ def keep_copy(made, target):
         except FileExistsError:
             continue
     else:
-        raise FileExistsError("同名の動画が多すぎます。別の保存先を選んでください")
+        raise FileExistsError("同名のファイルが多すぎます。別の保存先を選んでください")
     return target
 
 

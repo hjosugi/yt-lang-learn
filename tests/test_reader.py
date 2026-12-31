@@ -153,3 +153,55 @@ def test_history_filters_apply_before_paging_and_like_is_literal(store):
         store.history(order="invalid")
     with pytest.raises(ValueError):
         store.history(scope="invalid")
+
+
+def test_watch_state_is_independent_of_storage_and_missed(store, tmp_path):
+    finished, pending = "other000001", "other000002"
+    for video in (finished, pending):
+        store.touch_video(video, "Other", duration=100)
+        store.save_video(video)
+    store.record_watch(finished, 97000, 4000)
+    store.record_watch(VID, 12000, 4000)
+    file = tmp_path / "test.webm"
+    file.touch()
+    store.remember_media(finished, file)
+    store.remember_media(pending, file)
+    store.run("INSERT INTO misses(video_id,pos,at) VALUES(?,?,?)", finished, 1500, 5)
+    store.run(
+        "INSERT INTO drive_videos(video_id,path,remote,size,mtime,inode,uploaded) VALUES(?,?,?,?,?,?,?)",
+        VID,
+        "test.mkv",
+        "remote",
+        1,
+        2,
+        3,
+        4,
+    )
+
+    def ids(**options):
+        return {item["id"] for item in store.history(**options)}
+
+    assert ids(scope="finished") == {finished}
+    assert ids(scope="halfway") == {VID}
+    assert ids(scope="new") == {pending}
+    assert ids(scope="finished", storage="pc", missed=True) == {finished}
+    assert ids(scope="halfway", storage="drive") == {VID}
+    assert ids(scope="new", storage="pc", missed=True) == set()
+    assert ids(storage="saved") == {VID, finished, pending}
+    assert {r["id"]: r["viewing"] for r in store.history()} == {
+        VID: "halfway",
+        finished: "finished",
+        pending: "new",
+    }
+    file.unlink()
+    assert ids(storage="none") == {finished, pending}
+    with pytest.raises(ValueError):
+        store.history(storage="bad")
+
+
+def test_typed_seconds_match_displayed_labels_but_links_are_precise(store):
+    store.add_units(VID, [Unit(2000, 5000, "First."), Unit(9300, 12000, "Second.")])
+    exact = page(store, at=9000)
+    assert exact["rows"][exact["index"]]["start"] == 2000
+    typed = page(store, at=9000, whole_second=True)
+    assert typed["rows"][typed["index"]]["start"] == 9300

@@ -20,6 +20,7 @@ from . import (
     __version__,
     allowance,
     coach,
+    drive,
     hermes,
     history,
     listening,
@@ -38,12 +39,13 @@ from . import (
     translations,
     turns,
     usage,
+    video_usage,
 )
 from .ai import AIError
 from .archive import Archive
 from .db import Store, now
 from .engine import Engine
-from .export import TEXT_FORMATS, default_folder, make_video, safe_name
+from .export import TEXT_FORMATS, default_folder, make_video, safe_name, save_subtitles
 from .launch import extension_path
 from .youtube import VIDEO_ID, YouTubeError
 from .youtube import warm as warm_youtube
@@ -58,6 +60,7 @@ PAGES = {
     "/bootstrap.LICENSE": ("bootstrap.LICENSE", "text/plain; charset=utf-8"),
     "/theme.css": ("theme.css", "text/css; charset=utf-8"),
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+    "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
     "/voices.js": ("voices.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/scenes.js": ("scenes.js", "text/javascript; charset=utf-8"),
@@ -80,6 +83,7 @@ SHARED = {
     "icons/32.png",
     "theme.css",
     "theme.js",
+    "connection.js",
     "timing.js",
     "voices.js",
 }
@@ -104,9 +108,12 @@ class App:
         self.archive = Archive(engine)
         self.coach_lock = threading.Lock()
         self.notes = notes.Recorder(store)
+        self.drive = drive.Worker(store)
         self.preflight = preflight.Preflight(engine)
 
     def start_export(self, video: dict, options: dict) -> dict:
+        settings = self.store.settings()
+        folder = default_folder(settings["video_dir"])
         with self._jobs:
             self._ids += 1
             job = {"id": self._ids, "video_id": video["id"], "title": video["title"], "state": "waiting",
@@ -132,9 +139,13 @@ class App:
                 try:
                     progress("字幕を確認しています")
                     cues = self.store.cues(video["id"], self.engine.target(video))
-                    path = make_video(video, cues, default_folder(), say=progress, check=progress, **options)
+                    path = make_video(video, cues, folder, say=progress, check=progress, **options)
+                    progress(saving=True)
                     if not options["section"]:
                         self.store.remember_media(video["id"], path)
+                    if settings["video_drive"] == "on" and self.store.settings()["video_drive"] == "on":
+                        drive.enqueue(self.store, video["id"], path)
+                        self.drive.wake.set()
                     with self._jobs:
                         job.update(state="done", message="", path=str(path))
                 except Exception as error:
@@ -284,6 +295,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- playback --------------------------------------------------------------------
 
+    def health(self) -> dict:
+        """A visible page can check the server without checking the translation providers."""
+        return {"app": "ytll", "version": __version__}
+
     def ping(self) -> dict:
         settings = self.store.settings()
         available = self.engine.ai.candidates(settings["ai"])
@@ -291,9 +306,10 @@ class Handler(BaseHTTPRequestHandler):
             available = []
         check = self.app.preflight.confirmed(settings)
         return {
-            "app": "ytll",
-            "version": __version__,
+            **self.health(),
             "settings": settings,
+            "default_folder": str(default_folder()),
+            "drive_folder": drive.DESTINATION,
             "ai": available,
             "translation_check": check if check and check["provider"] in available else None,
         }
@@ -365,12 +381,11 @@ class Handler(BaseHTTPRequestHandler):
         return allowance.check()
 
     def lesson(self) -> dict:
-        self._body()
-        data = listening.lesson(self.store)
+        data = listening.review_day(self.store, self._body().get("date"))
         for card in data["cards"]:
             card["offline"] = bool(card["video_id"] and self.store.media(card["video_id"]))
             timing.scene(self.store, card)
-        return data | {"muse": muse.packet(data)}
+        return data if "date" in data else data | {"muse": muse.packet(data)}
 
     def explain_lesson(self) -> dict:
         body = self._body()
@@ -414,11 +429,13 @@ class Handler(BaseHTTPRequestHandler):
         found = self._video(video)
         # The reader and the viewing log need the video header, not a new lesson.
         view = self.query.get("view")
-        cards = [] if view in {"read", "visits"} else listening.video_lesson(self.store, video)
+        at = whole(self.query["at"]) if "at" in self.query else None
+        cards = [] if view in {"read", "visits"} else listening.video_lesson(self.store, video, at)
         for card in cards:
             timing.scene(self.store, card)
         return {
             "video": found,
+            "usage": video_usage.report(self.store, video) if view == "visits" else None,
             "offline": bool(self.store.media(video)),
             "cards": cards,
             "muse": muse.packet(muse.for_video(self.store, video, cards)) if cards else "",
@@ -444,6 +461,7 @@ class Handler(BaseHTTPRequestHandler):
             at=whole(self.query.get("at")) if "at" in self.query else None,
             offset=whole(self.query.get("offset")) if "offset" in self.query else None,
             raw=self.query.get("mode") == "raw",
+            whole_second=self.query.get("precision") == "second",
         )
 
     def clip(self, video: str) -> bytes:
@@ -532,11 +550,30 @@ class Handler(BaseHTTPRequestHandler):
         lines = self.query.get("lines", "both")
         if kind not in TEXT_FORMATS or lines not in ("both", "source", "target"):
             raise BadRequest("その形式では書き出せません")
-        text = TEXT_FORMATS[kind](self.store.cues(video, self.engine.target(found)), lines)
-        return {"name": f"{safe_name(found['title'], video)}.{kind}", "text": text}
+        cues = self.store.cues(video, self.engine.target(found))
+        name = f"{safe_name(found['title'], video)}.{kind}"
+        text = TEXT_FORMATS[kind](cues, lines)
+        if self.command == "GET":
+            return {"name": name, "text": text}
+        body = self._body()
+        folder = default_folder(self.store.settings()["subtitle_dir"])
+        if body.get("folder", str(folder)) != str(folder):
+            raise BadRequest("保存先が変わりました。保存画面を開き直してください。")
+        path = save_subtitles(folder, name, text)
+        return {"name": path.name, "path": str(path)}
+
+    def drive_status(self) -> list:
+        return drive.status(self.store)
 
     def export(self, video: str) -> dict:
         body, found = self._body(), self._video(video)
+        settings = self.store.settings()
+        if (
+            ("folder" in body and body["folder"] != str(default_folder(settings["video_dir"])))
+            or ("drive" in body and body["drive"] != settings["video_drive"])
+            or ("days" in body and body["days"] != settings["video_keep_days"])
+        ):
+            raise BadRequest("保存先が変わりました。保存画面を開き直してください。")
         quality = str(body.get("quality") or "720")
         if quality not in ("360", "480", "720", "1080"):
             raise BadRequest("その画質は選べません")
@@ -555,7 +592,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         return self.app.start_export(found, options)
 
-    def export_list(self) -> list:
+    def export_list(self) -> list | dict:
         with self.app._jobs:
             jobs = [job.copy() for job in self.app.exports]
         full = []
@@ -570,9 +607,17 @@ class Handler(BaseHTTPRequestHandler):
                             "video_id": vid,
                             "title": video["title"],
                             "message": "最後まで字幕と訳を作っています",
+                            "usage": video_usage.report(self.store, vid, view.job),
                         }
                     )
-        return jobs + full + self.app.archive.active()
+        jobs += full + self.app.archive.active()
+        if self.query.get("view") == "usage":
+            return {
+                "jobs": jobs,
+                "recent": video_usage.recent(self.store),
+                "pending": self.engine.meter.pending(),
+            }
+        return jobs
 
     def cancel_export(self, job: str) -> dict:
         self.app.cancel_export(int(job), self._body().get("dismiss") is True)
@@ -597,6 +642,8 @@ class Handler(BaseHTTPRequestHandler):
             limit=min(200, max(1, whole(self.query.get("limit"), 30))),
             offset=whole(self.query.get("offset")),
             scope=self.query.get("scope", "all"),
+            storage=self.query.get("storage", "all"),
+            missed=self.query.get("missed") == "1",
             order=self.query.get("order", "recent"),
         )
         return {
@@ -736,7 +783,11 @@ class Handler(BaseHTTPRequestHandler):
         return {"installed": localmt.installed()}
 
     def choose_folder(self) -> dict:
-        return {"folder": picker.choose(self._body().get("git_dir", ""))}
+        body = self._body()
+        for key, title in [("subtitle_dir", "字幕の保存先"), ("video_dir", "動画の保存先")]:
+            if key in body:
+                return {"folder": picker.choose(body[key], title)}
+        return {"folder": picker.choose(body.get("git_dir", ""))}
 
     def inspect_folder(self) -> dict:
         return notes.inspect_folder(self._body())
@@ -757,6 +808,8 @@ class Handler(BaseHTTPRequestHandler):
     def save_settings(self) -> dict:
         body = self._body()
         settings = self.store.update_settings(body)
+        if "video_drive" in body or "video_keep_days" in body:
+            self.app.drive.wake.set()
         self.app.archive.wake.set()
         self.engine.wake()
         return settings
@@ -776,6 +829,7 @@ V = rf"/api/videos/(?P<video>{VIDEO_ID.pattern})"
 ROUTES = tuple(
     (method, re.compile(pattern), route)
     for method, pattern, route in (
+        ("GET", r"/api/health", Handler.health),
         ("GET", r"/api/ping", Handler.ping),
         ("GET", V, Handler.state),
         ("GET", r"/api/library", Handler.library),
@@ -800,6 +854,9 @@ ROUTES = tuple(
         ("POST", V + "/speakers", Handler.name_speaker),
         ("POST", V + "/phrases", Handler.find_phrases),
         ("GET", V + "/text", Handler.text_file),
+        ("POST", V + "/text", Handler.text_file),
+        ("GET", r"/api/exports/drive", Handler.drive_status),
+        ("POST", r"/api/exports/choose", Handler.choose_folder),
         ("POST", V + "/export", Handler.export),
         ("POST", V + "/retry", Handler.retry),
         ("POST", V + "/cancel", Handler.cancel_captions),
@@ -835,6 +892,7 @@ def serve(port: int = PORT) -> None:
     engine.start()
     server.app.archive.start()
     server.app.notes.start()
+    server.app.drive.thread.start()
     keeper = textindex.Keeper(store)
     keeper.start()
     threading.Thread(target=warm_youtube, daemon=True, name="yt-dlp").start()
@@ -849,5 +907,6 @@ def serve(port: int = PORT) -> None:
         server.app.archive.wake.set()
         keeper.close()
         server.app.notes.close()
+        server.app.drive.close()
         engine.close()
         server.app.archive.thread.join(timeout=8)

@@ -22,7 +22,16 @@
       <a href="#exports">作成状況</a>
       <a href="#settings">設定</a>
     </nav>
+    <span id="server-state" role="status">接続確認中…</span>
     <button class="key-help" aria-label="キーボード操作" type="button" title="キーボード操作 (?)">?</button>
+  </div>
+  <div class="wrap bar" id="server-help" hidden>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">再確認</button>
+    <details>
+      <summary>サーバーの起動方法</summary>
+      <p>このPCの端末で <code>systemctl --user start ytll.service</code> を実行します。</p>
+      <p>常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
+    </details>
   </div>
 </header>
 <main id="main" class="wrap"></main>
@@ -34,5 +43,6 @@
 <script src="bootstrap.bundle.min.js" defer></script>
 <script src="timing.js"></script>
 <script src="voices.js"></script>
+<script src="connection.js"></script>
 <script src="app.js" type="module"></script>
 </html>

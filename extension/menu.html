@@ -12,9 +12,18 @@
     <label class="form-check form-switch bar"><input class="form-check-input" type="checkbox" id="on" role="switch">動画の字幕を表示</label>
     <button type="button" class="btn btn-outline-secondary" data-page="look">字幕の設定を開く</button>
   </header>
-  <div class="bar apart" id="translation">
+  <div class="bar apart"><span id="server-state" role="status">接続確認中…</span>
     <span id="method" role="status">翻訳方法を確認中…</span>
-    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect" hidden>再接続</button>
+  </div>
+  <div class="bar" id="server-help" hidden>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">再確認</button>
+    <details>
+      <summary>サーバーの起動方法</summary>
+      <p>このPCの端末で <code>systemctl --user start ytll.service</code> を実行します。</p>
+      <p>常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
+    </details>
+  </div>
+  <div class="bar apart" id="translation">
     <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率</a>
     <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
   </div>
@@ -69,5 +78,6 @@
   </nav>
 </main>
 <script src="shared.js"></script>
+<script src="connection.js"></script>
 <script src="menu.js"></script>
 </html>

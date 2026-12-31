@@ -64,6 +64,10 @@ def test_other_pages_are_refused(port, headers):
 
 def test_the_extension_and_the_page_are_let_in(port):
     assert call(port, "GET", "/api/ping", headers={"X-YTLL": "1", "Origin": EXTENSION})[0] == 200
+    status, health = call(port, "GET", "/api/health")
+    assert status == 200 and health["app"] == "ytll" and set(health) == {"app", "version"}
+    assert call(port, "GET", "/api/health", headers={})[0] == 403
+    assert call(port, "GET", "/connection.js", headers={})[0] == 200
     status, page = call(port, "GET", "/", headers={})
     assert status == 200 and b"<title>yt-lang-learn" in page
     assert call(port, "GET", "/icon.png", headers={})[1].startswith(b"\x89PNG")
@@ -134,6 +138,8 @@ def test_new_history_protocol_and_offline_import(port):
     assert call(port, "POST", "/api/scenes", {"query": " "})[0] == 400
     assert call(port, "POST", "/api/scenes", {"query": "hello"})[1]["scenes"] == []
     assert call(port, "POST", "/api/lesson", {})[1]["limit"] == 3
+    assert call(port, "POST", "/api/lesson", {"date": "unknown"})[0] == 400
+    assert call(port, "GET", "/api/library?storage=bad")[0] == 400
     assert call(port, "POST", "/api/lesson/grade", {"answers": [{"key": "x", "grade": True}]})[0] == 400
     assert call(port, "POST", "/api/library", {"url": "https://example.org/?v=" + VIDEO})[0] == 400
     assert (
@@ -498,3 +504,82 @@ def test_usage_only_queries_requested_provider(port, monkeypatch):
     status, result = call(port, "POST", "/api/usage", {"provider": "codex"})
     assert status == 200 and result["windows"] == [{"label": "週間", "used": 22, "reset": None}]
     assert calls == ["codex"]
+
+
+def test_subtitle_destinations(port, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ytll.text import Unit
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("YTLL_VIDEOS", str(tmp_path / "既定"))
+    with closing(Store()) as store:
+        store.touch_video(VIDEO, "Test/../", "Example", 60)
+        store.set_video(VIDEO, lang="en")
+        store.add_units(VIDEO, [Unit(0, 1000, "Good morning.")])
+    endpoint = f"/api/videos/{VIDEO}/text"
+    assert call(port, "GET", endpoint)[1]["text"].endswith("Good morning.\n\n")
+    assert not (tmp_path / "既定").exists()
+    output = tmp_path / "字幕 1"
+    values = {"subtitle_dir": "~/字幕 1", "video_dir": "~/movies", "video_drive": "on", "video_keep_days": 14}
+    status, settings = call(port, "POST", "/api/settings", values)
+    assert status == 200 and settings["subtitle_dir"] == str(output)
+    assert not settings["git_dir"] and settings["video_dir"] == str(tmp_path / "movies")
+    assert call(port, "POST", endpoint, {"folder": "/old/path"})[0] == 400
+    for kind in ("vtt", "txt", "srt"):
+        status, data = call(port, "POST", endpoint + "?format=" + kind, {})
+        assert status == 200
+        path = Path(data["path"])
+        assert path.parent == output and path.suffix == "." + kind and "Good morning." in path.read_text()
+    repeat = call(port, "POST", endpoint, {})[1]
+    assert repeat["name"].endswith(" (1).srt") and path.exists()
+    assert call(port, "POST", endpoint + "?format=vtt&lines=target", {})[0] == 400
+    assert call(port, "POST", endpoint + "?format=json", {})[0] == 400
+    for change in (
+        {"subtitle_dir": "relative"},
+        {"video_dir": str(path)},
+        {"video_keep_days": -1},
+        {"video_keep_days": True},
+        {"video_drive": "yes"},
+    ):
+        assert call(port, "POST", "/api/settings", change)[0] == 400
+    assert call(port, "GET", "/api/ping")[1]["settings"]["subtitle_dir"] == str(output)
+    call(port, "POST", "/api/settings", {"subtitle_dir": ""})
+    assert Path(call(port, "POST", endpoint, {})[1]["path"]).parent == tmp_path / "既定"
+
+
+def test_video_export_uses_selected_destination_and_queues_only_when_enabled(port, tmp_path, monkeypatch):
+    from ytll import server
+
+    with closing(Store()) as store:
+        store.touch_video(VIDEO, "Test", "Example", 60)
+    folder = tmp_path / "動画"
+    values = {"video_dir": str(folder), "video_drive": "on", "video_keep_days": 7}
+    assert call(port, "POST", "/api/settings", values)[0] == 200
+    endpoint = f"/api/videos/{VIDEO}/export"
+    for stale in ({"folder": "/old/path"}, {"drive": "off"}, {"days": 0}):
+        assert call(port, "POST", endpoint, stale)[0] == 400
+
+    def make(video, cues, dest, **kwargs):
+        assert dest == folder
+        path = dest / ("section.mp4" if kwargs["section"] else "full.mkv")
+        kwargs["check"](saving=True)
+        path.write_bytes(b"sample")
+        return path
+
+    monkeypatch.setattr(server, "make_video", make)
+    for fragment in (True, False):
+        if not fragment:
+            assert call(port, "POST", "/api/settings", {"video_drive": "off"})[0] == 200
+        params = {"folder": str(folder), "end": 5000 if fragment else 0}
+        assert call(port, "POST", endpoint, params)[0] == 200
+        for _ in range(100):
+            if call(port, "GET", "/api/exports")[1][0]["state"] == "done":
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("export did not finish")
+    files = call(port, "GET", "/api/exports/drive")[1]
+    assert len(files) == 1 and files[0]["path"] == str(folder / "section.mp4")
+    assert not files[0]["enabled"] and not files[0]["expires"]
+    assert (folder / "full.mkv").exists()

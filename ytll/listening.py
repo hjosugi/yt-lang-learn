@@ -405,7 +405,7 @@ def _lines(store, video):
     return store.cues(video["id"], _target(store, video))
 
 
-def video_lesson(store: Store, video_id: str) -> list[dict]:
+def video_lesson(store: Store, video_id: str, at: int | None = None) -> list[dict]:
     video = store.video(video_id)
     if not video:
         raise ValueError("動画が見つかりません")
@@ -420,6 +420,11 @@ def video_lesson(store: Store, video_id: str) -> list[dict]:
         lines = lines or _lines(store, video)
         cards.append(_miss(video, lines, row))
     cards += suggestions(store, video, lines, settings["daily"], exclude=set())
+    # A selected subtitle can be hours away from the automatically suggested scenes.
+    if at is not None:
+        selected = store.cues(video_id, _target(store, video), at, at + 1)
+        if selected and all(card["start"] != at for card in cards):
+            cards.append(_card(video, selected[0]))
     return [coach.attach(store, card) for card in cards]
 
 
@@ -572,7 +577,6 @@ def lesson(store: Store) -> dict:
         if len(result["cards"]) >= limit - done:
             break
     with store.transaction():
-        store.run("DELETE FROM lesson_cards WHERE day<>?", start)
         for card in result["cards"]:
             if card["text"] and (not card["video_id"] or store.video(card["video_id"])):
                 store.run(
@@ -584,6 +588,33 @@ def lesson(store: Store) -> dict:
                     json.dumps(card, ensure_ascii=False),
                 )
     return result
+
+
+def review_day(store: Store, date: str | None = None) -> dict:
+    """Open the issued scenes for one local study day. Only today's cards can be graded."""
+    today = day_start(now())
+    days = {
+        datetime.fromtimestamp(row["day"]).date().isoformat(): row["day"]
+        for row in store.rows("SELECT DISTINCT day FROM lesson_cards WHERE day < ? ORDER BY day DESC", today)
+    }
+    dates = {
+        "previous": list(days),
+        "yesterday": (datetime.fromtimestamp(today).date() - timedelta(days=1)).isoformat(),
+    }
+    if date is None:
+        return lesson(store) | dates
+    if not isinstance(date, str) or date not in days:
+        raise ValueError("この日の聞き取りは残っていません。")
+    # Reopening a lesson after an edit may have issued another version of the same scene.
+    # Keep the original order, preferring the graded version over a later draft.
+    cards = {}
+    for row in store.rows("SELECT data,graded FROM lesson_cards WHERE day=? ORDER BY rowid", days[date]):
+        card = json.loads(row["data"])
+        card.pop("key", None)
+        scene = (card["video_id"], card["start"], card["text"])
+        if scene not in cards or cards[scene]["grade"] is None:
+            cards[scene] = card | {"grade": row["graded"]}
+    return dates | {"day": days[date], "date": date, "cards": list(cards.values())}
 
 
 def score(store: Store, key: str, grade: int) -> dict:

@@ -39,7 +39,7 @@ export function sceneSearch(query, from = null) {
     index,
     player,
     showText = false
-  const search = action("場面を聞き比べる", () => load(0, 0))
+  const search = action(from ? "場面を聞き比べる" : "全履歴から場面を聞き比べる", () => load(0, 0))
   const close = () => {
     generation++
     player?.dispose()
@@ -47,7 +47,13 @@ export function sceneSearch(query, from = null) {
     panel.hidden = true
     place.replaceChildren()
   }
-  if (!from) onPage().signal.addEventListener("abort", close, { once: true })
+  if (!from) {
+    onPage().signal.addEventListener("abort", close, { once: true })
+    panel.firstElementChild.append(action("聞き比べを閉じる", () => {
+      close()
+      search.focus()
+    }, false, true))
+  }
   query.addEventListener("input", close)
   query.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing && query.value.trim()) search.click()
@@ -127,7 +133,7 @@ export function sceneSearch(query, from = null) {
       return
     }
     title.textContent =
-      (page.forms.length ? page.forms.join(" / ") : "「" + value + "」") + " と言っている場面"
+      (page.forms.length ? page.forms.join(" / ") : "「" + value + "」") + " が字幕・訳にある場面"
     // Stable within a page. Prefer a playable example from a different
     // time, then another source. Keep the starting scene accessible.
     function rank(s) {

@@ -147,6 +147,15 @@ def failure_hint(provider: str, detail: str) -> str:
     message = detail.casefold()
     if "invalid_params" in message or "起動設定" in message:
         return "起動設定が無効です。モデルと CLI のバージョンを確認してください。"
+    if (
+        provider == "hermes"
+        and ("opencode-go" in message or "opencode.ai/zen/go/" in message)
+        and ("401" in message or "invalid credential" in message or "認証を拒否" in message)
+    ):
+        return (
+            "OpenCode Go が認証を拒否しました。このPCの端末で "
+            "hermes auth add opencode-go --type api-key --priority 0 を実行し、新しいキーを登録してください。"
+        )
     if any(
         key in message
         for key in ("401", "invalid credential", "authentication", "unauthorized", "login", "log in", "認証")
@@ -165,7 +174,9 @@ def failure_hint(provider: str, detail: str) -> str:
     return "翻訳結果を取得できません。接続先とモデルを確認してください。"
 
 
-def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT, *, settings=None) -> str:
+def run_cli(
+    provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT, *, settings=None, on_start=None
+) -> str:
     if provider == "muse":
         status = allowance.check()
         if status["busy"]:
@@ -174,6 +185,8 @@ def run_cli(provider: str, prompt: str, level: str = "fast", timeout: int = TIME
         args, stdin = command(provider, prompt, cwd, level, settings)
         if provider == "muse":
             (Path(cwd) / "request.txt").write_text(SYSTEM + "\n\n" + prompt, encoding="utf-8")
+        if on_start:
+            on_start(provider)
         try:
             done = subprocess.run(
                 args,
@@ -248,7 +261,7 @@ class AI:
         with self._lock:
             return [name for name in installed if self._rest_until.get(name, 0) < time.monotonic()]
 
-    def ask(self, choice: str, prompt_for, check, level: str = "fast", *, settings=None):
+    def ask(self, choice: str, prompt_for, check, level: str = "fast", *, settings=None, on_start=None):
         """prompt_for(provider) -> prompt; check(dict) -> result, raising AIError if unusable."""
         if choice == "local":
             raise AIError("端末内翻訳では AI エージェントを呼び出しません")
@@ -258,7 +271,7 @@ class AI:
         for provider in self.candidates(choice):
             prompt = prompt_for(provider)
             try:
-                answer = self._run(provider, prompt, level, settings=settings)
+                answer = self._run(provider, prompt, level, settings=settings, on_start=on_start)
             except MuseBusy as error:
                 with self._lock:
                     self._busy = error.status

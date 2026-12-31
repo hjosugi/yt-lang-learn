@@ -3,6 +3,7 @@ import { resumeAt, thumbnail, videoMenu } from "./videos.js"
 import { transport, stopSound, icon, passagePlayer, selectedSpan, spokenText } from "./player.js"
 import { savePhrase } from "./scenes.js"
 import { reader } from "./reader.js"
+import { videoUsage } from "./usage.js"
 export { stopSound }
 
 function disposePlayers(root) {
@@ -104,6 +105,8 @@ function question(card, finish, preferences) {
   const attempt = el("input.form-control", {
     type: "text",
     id: "attempt",
+    value: card.attempt || "",
+    oninput: (event) => { card.attempt = event.target.value },
     autocomplete: "off",
     spellcheck: false,
   })
@@ -346,14 +349,35 @@ function openMuse(data, video) {
   const close = modal(video ? "この動画を Muse で練習" : "Muse で復習", body)
 }
 
+// Returning from the transcript should reopen the question. Drafts stay in this tab's memory.
+const studyDays = new Map()
+
 export async function showReview() {
   stopSound()
-  const data = await api("/api/lesson", {})
-  if (!["", "#review"].includes(location.hash)) return
+  const hash = location.hash
+  const date = hash.match(/^#review\/(\d{4}-\d{2}-\d{2})$/)?.[1]
+  const data = await api("/api/lesson", date ? { date } : {})
+  if (hash !== location.hash) return
+  const format = (value) => {
+    const [year, month, day] = value.split("-")
+    return year + "年" + Number(month) + "月" + Number(day) + "日"
+  }
+  const shortDate = (value) => {
+    if (value === data.yesterday) return "昨日"
+    const [year, month, day] = value.split("-")
+    return year === String(new Date().getFullYear()) ? Number(month) + "/" + Number(day) : value
+  }
+  const selector = el("select.form-select", {
+    "aria-label": "聞き取りの日付",
+    onchange: (event) => { location.hash = "review" + (event.target.value ? "/" + event.target.value : "") },
+  }, el("option", { value: "" }, "今日"),
+    ...data.previous.map((value) => el("option", { value, selected: value === date }, shortDate(value))))
+  const chooseDate = data.previous.length ? el("div.bar.lesson-date", {},
+    el("label.bar", {}, "出題日", selector), date ? el("a", { href: "#review" }, "今日に戻る") : null) : null
   const group = el("section.stack.practice")
   const side = el("aside")
-  const heading = el("h1", { tabIndex: -1 }, "今日の聞き取り")
-  const progress = el(
+  const heading = el("h1", { tabIndex: -1 }, date ? "過去の聞き取り" : "今日の聞き取り")
+  const progress = !data.cards.length && !data.done ? null : date ? el("span.note", {}, format(date) + "　聞き直しは今日の採点に影響しません。") : el(
     "div.lesson-progress",
     {},
     el("progress", {
@@ -365,9 +389,14 @@ export async function showReview() {
   )
   const frame = el("div.learn", {}, group, side)
   disposePlayers(main)
-  main.replaceChildren(el("div.bar.apart.section-heading", {}, heading, progress), frame)
+  main.replaceChildren(el("div.bar.apart.section-heading", {}, heading, chooseDate, progress), frame)
   const p = data.progress
   const cards = data.cards
+  const earlier = studyDays.get(data.day)
+  const id = (card) => card.key || JSON.stringify([card.video_id, card.start, card.text])
+  for (const card of cards) card.attempt = earlier?.attempts.get(id(card)) || ""
+  const session = { attempts: earlier?.attempts ?? new Map(), selected: null }
+  studyDays.set(data.day, session)
   const preferences = {}
   function choose(index) {
     stopSound()
@@ -375,32 +404,41 @@ export async function showReview() {
     const current = cards[index]
     const finish = async (item, grade) => {
       await api("/api/lesson/grade", { answers: [{ key: item.key, grade }] })
+      if (hash !== location.hash) return
+      session.attempts.delete(item.key)
       await showReview()
       main.querySelector("h1")?.focus()
     }
     side.replaceChildren()
     if (current) {
+      session.selected = id(current)
       const label = el(
         "div.lesson-title.bar",
         {},
-        el("h2", {}, "第" + (data.done + index + 1) + "問"),
-        el("span.note", {}, current.reason),
+        el("h2", {}, current.reason || "聞き取り"),
+        current.video_id ? el("time", {}, clock(current.start)) : null,
         current.video_id
           ? el("a", { href: "#read/" + current.video_id + "/" + current.start }, "前後の字幕")
           : null,
       )
-      group.replaceChildren(label, question(current, finish, preferences))
+      if (date && current.grade != null)
+        label.append(el("span.note", {}, "当時の評価　" + ["まだ難しい", "聞き直して分かった", "一度で分かった"][current.grade]))
+      const exercise = question(current, date ? null : finish, preferences)
+      exercise.querySelector("#attempt")?.addEventListener("input", () => {
+        session.attempts.set(id(current), current.attempt)
+      })
+      group.replaceChildren(label, el("p.note", {}, current.title || "保存したフレーズ"), exercise)
       if (current.video_id)
         group.append(
           el(
             "div.bar.apart.under-player",
             {},
-            el("a", { href: "#practice/" + current.video_id }, "この動画で練習"),
+            el("a", { href: "#practice/" + current.video_id + "/" + current.start }, "この動画で練習"),
             el("span.note", {}, current.offline ? "端末に保存済み" : "YouTube"),
           ),
         )
       side.append(
-        el("section", {}, el("h2", {}, "残り " + cards.length + "問"), sceneList(cards, index, choose, true)),
+        el("section", {}, el("h2", {}, (date ? "この日の問題 " : "残り ") + cards.length + "問"), sceneList(cards, index, choose, true)),
       )
     } else {
       group.replaceChildren(
@@ -413,6 +451,9 @@ export async function showReview() {
               ? "次の問題は字幕待ちです"
               : "練習できる場面がありません",
         ),
+        !data.done && !data.pending
+          ? el("p", {}, "YouTube の再生中に Alt + M で聞き逃した場面を残すか、視聴履歴から動画を追加してください。")
+          : "",
         el("a.btn.btn-outline-secondary", { href: "#history" }, "履歴から動画を選ぶ"),
       )
       if (data.latest_miss) {
@@ -429,7 +470,7 @@ export async function showReview() {
           "div.stack.tight",
           {},
           el("h2", {}, "字幕待ちの聞き逃し"),
-          el("a", { href: "#practice/" + video_id }, clock(at) + "　" + (title || "動画で確認")),
+          el("a", { href: "#practice/" + video_id + "/" + at }, clock(at) + "　" + (title || "動画で確認")),
         ),
       )
     }
@@ -459,12 +500,13 @@ export async function showReview() {
         ),
       )
   }
-  choose(0)
+  choose(Math.max(0, cards.findIndex((card) => id(card) === earlier?.selected)))
 }
 
 export async function practice(id, mode = "practice", at = null) {
   const hash = location.hash
-  const path = "/api/videos/" + id + "/practice?view=" + mode
+  const path = "/api/videos/" + id + "/practice?view=" + mode +
+    (mode === "practice" && at !== null ? "&at=" + at : "")
   const data = await api(path)
   if (location.hash !== hash) return
   const { cards, video, sessions, offline } = data
@@ -483,7 +525,7 @@ export async function practice(id, mode = "practice", at = null) {
         el(
           "a.btn.btn-outline-secondary.btn-sm",
           { href: watch(id, from), target: "_blank", rel: "noreferrer" },
-          from ? clock(from) + " から見る" : "YouTube で見る",
+          from ? "YouTube で " + clock(from) + " から見る" : "YouTube で見る",
         ),
         data.muse || (mode !== "practice" && data.has_captions)
           ? action(
@@ -552,7 +594,8 @@ export async function practice(id, mode = "practice", at = null) {
     return
   }
   if (mode === "visits") {
-    const list = el("ol.lines")
+    if (data.usage?.total.length) place.append(videoUsage(data.usage))
+    const list = el("ol.lines.visits")
     const more = action("以前の記録を表示", async () => {
       const next = await api(path + "&offset=" + list.children.length)
       append(next.sessions)
@@ -563,13 +606,14 @@ export async function practice(id, mode = "practice", at = null) {
           el(
             "li",
             {},
-            el("time", {}, s.watched_ms ? clock(s.watched_ms) : "時刻のみ"),
+            el("time", {}, s.watched_ms ? "視聴時間 " + clock(s.watched_ms) : "日時のみ"),
             el("p", {}, day(s.started_at)),
             s.watched_ms
               ? el(
                   "div.bar",
                   {},
-                  link(watch(id, s.last_pos), clock(s.first_pos) + " → " + clock(s.last_pos)),
+                  s.first_pos !== s.last_pos ? "開始位置 " + clock(s.first_pos) : null,
+                  link(watch(id, s.last_pos), "YouTube で " + clock(s.last_pos) + " から見る"),
                   el("a", { href: "#read/" + id + "/" + s.last_pos }, "前後の字幕"),
                 )
               : null,
@@ -602,11 +646,12 @@ export async function practice(id, mode = "practice", at = null) {
       el(
         "h2",
         {},
-        (card.reason === "聞き逃し" ? "聞き逃し" : "自由練習") + "　" + (index + 1) + " / " + cards.length,
+        "場面 " + (index + 1) + " / " + cards.length + "　" + (card.reason === "聞き逃し" ? "聞き逃し" : "自由練習"),
       ),
       controls,
     )
-    const study = el("section.stack", {}, heading, question({ ...card, offline }, null, preferences))
+    card.offline = offline
+    const study = el("section.stack", {}, heading, question(card, null, preferences))
     const side = el(
       "aside",
       {},
@@ -614,7 +659,14 @@ export async function practice(id, mode = "practice", at = null) {
     )
     place.replaceChildren(el("div.learn", {}, study, side))
   }
-  if (cards.length) draw(Math.max(0, cards.findIndex((card) => card.at === at)))
+  if (cards.length) {
+    cards.sort((a, b) => a.start - b.start)
+    const exact = cards.findIndex((card) => card.start === at)
+    const marked = cards.findIndex((card) => card.at === at)
+    const nearest = at == null ? 0 : cards.reduce((best, card, i) =>
+      Math.abs(card.start - at) < Math.abs(cards[best].start - at) ? i : best, 0)
+    draw(exact >= 0 ? exact : marked >= 0 ? marked : nearest)
+  }
   else place.append(el("a", { href: "#read/" + id }, "字幕から場面を選ぶ"))
 }
 

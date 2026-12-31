@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import ai as ai_module
 from . import localmt, quality, speakers, timing, turns
@@ -14,6 +14,7 @@ from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
 from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
+from .video_usage import Meter
 from .youtube import Look, YouTubeError, cached_audio, download_audio
 
 WATCHING = 90  # seconds after the last report that a video still counts as being watched
@@ -30,6 +31,7 @@ class Viewing:
     everything: bool = False  # the user asked for the whole video, not just what is ahead
     local_text: bool = False  # finish existing captions locally, never consent to an agent call
     local_audio: bool = False
+    job: int = 0  # start in milliseconds, or 0 for ordinary playback
 
 
 class Engine:
@@ -38,6 +40,7 @@ class Engine:
     ) -> None:
         self.store = store
         self.ai = ai or AI()
+        self.meter = Meter(store)
         self.listener = listener or Listener()
         self._look = look
         self.japanese = localmt.Japanese()
@@ -72,6 +75,7 @@ class Engine:
         self.wake()
         for thread in self._threads:
             thread.join(timeout=60)
+        self.meter.close()
         self.voices.close()
         for video_id in list(self._voice_audio):
             self._voice_audio.discard(video_id)
@@ -108,7 +112,10 @@ class Engine:
     def want_all(self, video_id: str) -> None:
         self.store.touch_video(video_id)
         with self._lock:
-            self.views.setdefault(video_id, Viewing()).everything = True
+            view = self.views.setdefault(video_id, Viewing())
+            if not view.everything:
+                view.job = time.time_ns() // 1_000_000
+                view.everything = True
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
         if self.needs_fetch(self.store.video(video_id)):
             self.fetch(video_id)
@@ -325,7 +332,7 @@ class Engine:
         """Most recently reported first, so the tab in front wins."""
         with self._lock:
             views = [
-                (video_id, Viewing(v.pos, v.seen, v.everything, v.local_text, v.local_audio))
+                (video_id, replace(v))
                 for video_id, v in self.views.items()
                 if v.everything
                 or v.local_audio
@@ -489,7 +496,7 @@ class Engine:
                 audio = self._sound_of(video_id)
                 with self._lock:  # playback went on while the sound was being downloaded
                     view = self.views.get(video_id, view)
-                    view = Viewing(view.pos, view.seen, view.everything, view.local_text, view.local_audio)
+                    view = replace(view)
                 video = self.store.video(video_id)
                 if not video or (video["source"] and not video["source"].startswith(("asr", "live"))):
                     self._clear_audio(video_id)
@@ -727,8 +734,10 @@ class Engine:
         while not self.stop.is_set():
             try:
                 if not self._translate_next():
+                    self.meter.finish()
                     self._pause()
             except Exception as error:  # keep the loop alive whatever a video contains
+                self.meter.finish()
                 print(f"ytll: ai loop: {error}", flush=True)
                 time.sleep(2)
 
@@ -767,7 +776,7 @@ class Engine:
                 return
         with self._lock:
             current = self.views.get(video_id)
-            if current and current.seen == view.seen:
+            if current and current.seen == view.seen and current.job == view.job:
                 current.local_audio = current.local_text = current.everything = False
                 if not current.seen or time.monotonic() - current.seen >= WATCHING:
                     del self.views[video_id]
@@ -804,12 +813,12 @@ class Engine:
                 continue
             batch = self.next_batch(video, view, settings, ai_module.BATCH[names[0]])
             if batch:
-                self.translate(video, batch, settings["ai"])
+                self.translate(video, batch, settings["ai"], job=view.job if view.everything else 0)
                 return True
             self._retire(video_id, video, view, settings)
         return False
 
-    def translate(self, video: dict, batch: list, choice: str) -> None:
+    def translate(self, video: dict, batch: list, choice: str, *, job=0) -> None:
         if choice == "local":
             return self._translate_here(video, batch)
         video_id, target = video["id"], self.target(video)
@@ -842,6 +851,7 @@ class Engine:
                 lambda value: ai_module.read_cues(value, batch),
                 level,
                 settings=settings,
+                on_start=lambda provider: self.meter.start(video_id, job, provider),
             )
         except ai_module.MuseBusy as error:
             self._say(video_id, "ai", str(error))
@@ -898,7 +908,7 @@ class Engine:
             raise ValueError("配信中です。拡張機能で音声を取り込むか、配信終了後に再試行してください")
         self.store.save_video(video_id)
         settings = self.store.settings()
-        view = Viewing(everything=True)
+        view = Viewing(everything=True, job=time.time_ns() // 1_000_000)
         while (slot := self.next_slot(video, view, settings)) is not None:
             for attempt in range(MAX_TRIES):
                 try:
@@ -935,7 +945,7 @@ class Engine:
             batch = self.next_batch(video, view, settings, ai_module.BATCH[names[0]])
             if not batch:
                 break
-            self.translate(video, batch, settings["ai"])
+            self.translate(video, batch, settings["ai"], job=view.job)
             if settings["ai"] == "local" and self._model_retry > time.monotonic():
                 raise AIError(self.status[video_id]["ai"])
             say(f"翻訳中　{batch[-1].end // 1000} 秒まで")

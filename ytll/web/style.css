@@ -46,6 +46,7 @@ main { container:page / inline-size; display: grid; grid-template-columns: minma
 .jobs .failed, fieldset .failed, .usage .failed { color: var(--red-text); font-weight: 600; }
 
 .lines > li { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) auto; gap: 0 var(--space-3); padding-block: var(--space-2); align-items: start; }
+.visits > li { grid-template-columns:10rem minmax(0,1fr) auto }
 .lines time { padding-top: .1rem; color: var(--quiet); font-size: var(--text-note); }
 .comparison { border-block:1px solid var(--line); padding-block:var(--space-3) }
 .comparison .scene details > .btn { margin-block-start: var(--space-2) }
@@ -150,9 +151,20 @@ progress::-webkit-progress-value { background:var(--red) }
 .reader-fields .form-select { width:auto; flex:0 1 auto }
 .reader-fields .reader-jump { gap:var(--space-2) }
 .reader-jump input { width:6rem; flex:1 1 4rem }
-.reader-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(18rem,32%); gap:var(--space-4); align-items:start }
+.reader-layout { display:grid; grid-template-columns:minmax(0,var(--text-width)) 2rem minmax(0,var(--video-width)); align-items:start }
+.reader-layout:has(.reader-dock[hidden]) { grid-template-columns:minmax(0,1fr) }
+.reader-layout:has(.reader-dock[hidden]) .reader-divider { display:none }
+.reader-divider { display:grid; place-items:center; align-self:stretch; cursor:col-resize; touch-action:none; background:linear-gradient(var(--line),var(--line)) center/1px 100% no-repeat }
+.reader-divider::after { content:""; width:.45rem; height:2.5rem; border-inline:2px solid var(--control); background:var(--paper) }
+.reader-divider:is(:hover,:focus-visible)::after, .resizing .reader-divider::after { border-color:var(--red-text) }
+.reader-layout.resizing { user-select:none; cursor:col-resize }
+.reader-layout.resizing iframe { pointer-events:none }
+.reader-controls { display:flex; gap:var(--space-2); justify-content:center; align-items:center }
+.reader-controls .btn { display:grid; place-items:center; padding:var(--space-2); width:2.5rem; height:2.5rem }
+.reader-controls .glyph { vertical-align:middle }
+.reader-dock .transport-main { grid-template-columns:minmax(0,1fr) auto }
 .reader-body { display:grid; gap:var(--space-3) }
-.reader-dock { container:reader / inline-size; position:sticky; top:5.25rem; display:grid; gap:var(--space-3); padding-inline-start:var(--space-4); border-inline-start:1px solid var(--line) }
+.reader-dock { container:reader / inline-size; position:sticky; top:5.25rem; display:grid; gap:var(--space-3); min-width:0 }
 .reader-player { display:grid; gap:var(--space-2) }
 .selection-tools, .selection-tools > .bar, .pager .bar { gap:var(--space-2) }
 .transcript { margin:0; border-top:1px solid var(--line) }
@@ -172,6 +184,8 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 
 .library-stats { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-4); font-size:var(--text-note); color:var(--quiet); font-variant-numeric:tabular-nums }
 .library-search .form-select { width:auto }
+.library-filters .form-select, .lesson-date .form-select { width:auto; max-width:100%; min-width:0 }
+.lesson-date, .lesson-date label, .library-filters label { max-width:100%; min-width:0 }
 .library-menu { border-bottom:1px solid var(--line); scroll-margin-top:5rem }
 .library-menu .switch { border:0 }
 .library-menu .note { font-variant-numeric:tabular-nums }
@@ -186,7 +200,8 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 /* Reading and transport stay aligned even with large text or a narrow Brave window. */
 .key-help,.menu-toggle { font-size:var(--text-note); background:transparent; border:1px solid var(--line); padding:var(--space-1) var(--space-2); flex:none; border-radius:var(--bs-border-radius) }
 .menu-toggle { display:none }
-.key-help { margin-left:auto; height:2rem; width:2rem; border-radius:50%; font-weight:700; color:var(--quiet) }
+.top #server-state { margin-inline-start:auto }
+.key-help { height:2rem; width:2rem; border-radius:50%; font-weight:700; color:var(--quiet) }
 .key-help:hover,.menu-toggle:hover { background:var(--raised) }
 .shortcut-list { display:grid; gap:var(--space-2) var(--space-3); grid-template-columns:auto 1fr }
 .shortcut-list dt { font-variant-numeric:tabular-nums }
@@ -223,6 +238,9 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
   .top nav a { padding-block:var(--space-1) }
   .key-help { margin:0 }
 }
+@container header (width < 30rem) {
+  .top #server-state { order:4; flex-basis:100%; margin:0 }
+}
 @container header (width < 22rem) {
   .top .wrap { column-gap:var(--space-2) }
   .brand { gap:var(--space-1) }
@@ -241,7 +259,9 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
   .videos .facts { grid-column:1 / -1; grid-template-columns:repeat(2,max-content minmax(0,1fr)) }
 }
 @container page (width < 52rem) {
+  .visits>li { grid-template-columns:minmax(0,1fr) }
   .reader-layout { grid-template-columns:minmax(0,1fr); gap:0 }
+  .reader-divider { display:none }
   .reader-body, .transcript { display:contents }
   .reader-layout .pager { margin-block-start:var(--space-3) }
   .transcript > li[aria-current] { border-bottom:0 }
@@ -276,17 +296,25 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
   .line-text { grid-column:1/-1; grid-row:2 }
 }
 @container page (width < 21rem) {
+  .library-stats { gap:var(--space-1) var(--space-3) }
+  .videos .thumb { display:none }
   .lesson-progress { flex-wrap:wrap; gap:var(--space-2) }
   .lesson-progress progress { width:100%; max-width:none }
   .video-detail,.lesson { gap:var(--space-2) }
   .transport { padding:var(--space-2) }
+  .reader-controls { gap:var(--space-1) }
+  .reader-controls .btn, .reader-controls .play { width:2rem; height:2rem; padding:var(--space-1) }
   .reader-fields .form-select { font-size:var(--text-note); min-height:2.25rem }
 }
 @container page (width < 15rem) {
   .facts,.videos .facts { grid-template-columns:minmax(0,1fr) }
   h1,.reveal .sentence { font-size:var(--text-title) }
 }
-@media (max-width:52rem),(max-height:28rem) { .top { position:static } }
+@media (max-width:52rem) {
+  .top:not(:has(#server-state[data-state="down"])) { position:static }
+  .top:has(details[open], nav.shown) { max-height:70dvh; overflow-y:auto }
+}
+@media (max-height:28rem) { .top { position:static } }
 .explanation { border-top:1px solid var(--line); padding-block-start:var(--space-3) }
 .explanation h3 { color:var(--accent-on-paper) }
 .languages { display:grid; grid-template-columns:repeat(auto-fill, minmax(9rem, 1fr)); gap:var(--space-1) var(--space-3) }
@@ -306,11 +334,12 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 .settings .facts dd { min-width: 0; }
 .settings fieldset { scroll-margin-top: 8rem; }
 .storage > :empty, .storage > div:has(> .stack:empty) { display: none; }
-.storage #set-git_dir { flex: 1 1 12rem; min-width: 0; }
+.export-folder textarea { field-sizing: content; overflow-wrap: anywhere; }
+.export-folder { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space-2); align-items:start }
+.export-folder .choose-folder { display:grid; place-items:center; min-height:2.625rem; width:2.625rem; padding:var(--space-2) }
+.export-folder .glyph { width:1.375rem; height:1.375rem }
 .storage .bar { row-gap: var(--space-2); }
 .storage .form-check { cursor: pointer; }
-.jump button { background: none; border: 0; padding: var(--space-1) 0; color: var(--ink); text-decoration: underline; text-underline-offset: .22em; }
-.jump button:hover { color: var(--red-text); }
 .send-preview { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: var(--space-2); }
 
 /* A plan can have a different set of windows on each account. */
@@ -328,4 +357,9 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 }
 @container usage (width < 12rem) {
   .btn { --bs-btn-padding-x: var(--space-2); }
+}
+
+.usage-history > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-4); padding-block: var(--space-3); border-bottom: 1px solid var(--line); }
+@container page (width < 48rem) {
+  .usage-history > li { grid-template-columns: minmax(0, 1fr); }
 }

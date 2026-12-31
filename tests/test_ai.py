@@ -125,3 +125,11 @@ def test_hermes_unauthorized_does_not_show_raw_cli_output(monkeypatch):
     assert not service.candidates("hermes")
     service.available_again("hermes")
     assert not service.issue("hermes") and service.candidates("hermes") == ["hermes"]
+
+
+def test_hermes_opencode_go_rejection_survives_preflight_without_raw_output():
+    hint = ai.failure_hint("hermes", "opencode-go 401 Invalid credentials private text")
+    assert "private text" not in hint
+    assert "hermes auth add opencode-go --type api-key --priority 0" in hint
+    assert ai.failure_hint("hermes", hint) == hint
+    assert "opencode-go" not in ai.failure_hint("hermes", "other 401 unauthorized")

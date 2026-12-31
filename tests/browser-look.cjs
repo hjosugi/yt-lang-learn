@@ -45,7 +45,8 @@ async function checkPlans(web, url, ext) {
   const section = web.locator(".usage")
   await section.waitFor()
   assert.deepEqual(calls, [])
-  await web.locator(".jump").getByText("プランの使用率").click()
+  assert.equal(await web.locator("nav.jump").count(), 0)
+  await section.getByRole("button", { name: "使用率を確認" }).click()
   await section.getByText("残り57.5%").waitFor()
   assert.deepEqual(calls.sort(), ["claude", "codex"])
   assert.match(await section.innerText(), /12% 使用/)
@@ -106,7 +107,7 @@ async function checkPlans(web, url, ext) {
   assert.equal(calls.length, beforeSwitch)
   state = "offline"
   await section.getByRole("button", { name: "使用率を更新" }).click()
-  await section.getByText(/ytll serve/).waitFor()
+  await section.getByText(/サーバーに接続できませんでした/).waitFor()
   assert.equal(await web.getByText(/上限に到達/).count(), 0)
   state = "full"
   await web.goto(url)
@@ -145,13 +146,18 @@ async function checkPlans(web, url, ext) {
 const sample = fs.readFileSync(path.join(work, "sample.webm")).toString("base64")
 const html = `<!doctype html><html lang="ja" dark><meta charset="utf-8"><title>見本 - YouTube</title>
 <style>body{margin:0;background:#0f0f0f;color:#fff}#masthead-container{position:fixed;top:0;left:0;width:100%;height:56px;background:#222}
+#guide{position:fixed;inset:0;z-index:2030;visibility:hidden}
+#guide #contentContainer{width:240px;height:100%;background:#222;transform:translateX(-100%)}
+#guide[opened] #contentContainer{visibility:visible;transform:none}
+#guide a{display:block;margin-top:80px;visibility:visible}
 ytd-app{display:block;padding-top:56px}#movie_player{position:relative;width:100%;aspect-ratio:16/9;background:linear-gradient(120deg,#456,#a98)}
 .ytp-chrome-bottom{position:absolute;bottom:0;height:48px;width:100%;background:#0008}.ytp-autohide .ytp-chrome-bottom{opacity:0}
 .danmaku{position:absolute;z-index:2147483646;bottom:8%;left:0;width:100%;font-size:40px;pointer-events:none}
 .ytp-settings-menu{position:absolute;right:12px;bottom:60px;width:200px;height:200px;background:#222;z-index:60}</style>
 <ytd-app><div id="masthead-container" class="ytd-app"></div><div id="movie_player" class="html5-video-player ytp-autohide"><video muted style="width:100%" src="data:video/webm;base64,${sample}"></video>
 <div class="ytp-chrome-bottom"><button>再生</button>　0:02　／　0:08　　音量　　　全画面</div><div class="danmaku">流れるコメントの見本 wwwwwwwwwwwwwwwwwwwwwwwwww</div>
-<div class="ytp-settings-menu" style="display:none"></div></div><div id="title"><h1>話者の見本</h1></div></ytd-app>
+<div class="ytp-settings-menu" style="display:none"></div></div><div id="title"><h1>話者の見本</h1></div>
+<tp-yt-app-drawer id="guide" class="ytd-app"><div id="contentContainer"><a>再生リスト</a></div></tp-yt-app-drawer></ytd-app>
 </html>`
 
 async function run() {
@@ -268,7 +274,40 @@ async function run() {
     await tab.locator("#ytll-overlay .cue").first().waitFor()
     await save({ x: 50, bottom: 9 })
 
+    // A sentence that wraps in both languages still fits between the movie and the controls.
+    await save({ placement: "below", fontSize: 29, captionWidth: 50 })
+    await tab.locator("video[data-ytll-fit]").waitFor()
+    const wrapped = tab.locator("#ytll-overlay .cue", { hasText: "know what is behind" })
+    await wrapped.waitFor()
+    await tab.waitForFunction(() => {
+      const root = document.querySelector("#ytll-overlay").shadowRoot
+      const line = root.querySelector(".cue").getBoundingClientRect()
+      const strip = root.querySelector(".band").getBoundingClientRect()
+      return line.top >= strip.top - 1 && line.bottom <= strip.bottom + 1 && strip.height > 0
+    })
+    await screen(tab, "below-wrapped")
+    const strip = await tab.locator("#ytll-overlay .band").boundingBox()
+    await at(500)
+    await tab.locator("#ytll-overlay .source", { hasText: "Wait" }).waitFor()
+    assert.equal((await tab.locator("#ytll-overlay .band").boundingBox()).height, strip.height)
+    await at(7000)
+    await wrapped.waitFor()
+    await tab.locator("#movie_player").evaluate((node) => node.classList.add("ytp-error"))
+    await tab.locator("#ytll-overlay .band").waitFor({ state: "hidden" })
+    await tab.locator("#movie_player").evaluate((node) => node.classList.remove("ytp-error"))
+    await wrapped.waitFor()
+    await save({ placement: "over", fontSize: 0, captionWidth: 96 })
+
     // The list to the left: the page gives way. Then inside the video, folded, and closed.
+    const checkGuide = async (left) => {
+      const guide = tab.locator("#guide")
+      const drawer = guide.locator("#contentContainer")
+      await guide.evaluate((node) => node.setAttribute("opened", ""))
+      assert.equal((await drawer.boundingBox()).x, left)
+      await guide.evaluate((node) => node.removeAttribute("opened"))
+      const closed = await drawer.boundingBox()
+      assert.ok(closed.x + closed.width <= left)
+    }
     await save({ list: "left" })
     const frame = tab.frameLocator("#ytll-dock iframe")
     await frame.locator("#list li").nth(3).waitFor()
@@ -283,8 +322,44 @@ async function run() {
     await tab.emulateMedia({ colorScheme: "dark" })
     await frame.locator("html[data-bs-theme=dark]").waitFor()
     assert.equal(await tab.evaluate(() => document.querySelector("ytd-app").getBoundingClientRect().left), 460)
+    await checkGuide(460)
     assert.equal(await frame.locator(".voice-name").count(), 5)
     await screen(tab, "list-left")
+
+    // A narrow or short window needs the list below the controls, even after
+    // a resize while paused. Its own scrolling must not move the player.
+    await save({ placement: "below" })
+    await tab.locator("video[data-ytll-fit]").waitFor()
+    for (const [width, height] of [[780, 600], [320, 760]]) {
+      await tab.setViewportSize({ width, height })
+      await tab.waitForFunction(() => document.querySelector("#movie_player").nextElementSibling?.id === "ytll-dock")
+      if (width === 320) await tab.locator("#ytll-dock #ytll-overlay.inline").waitFor()
+      const movie = await tab.locator("#movie_player").boundingBox()
+      const list = await tab.locator("#ytll-dock .dock").boundingBox()
+      assert.ok(list.y >= movie.y + movie.height - 1 && list.width <= width)
+      const band = await tab.locator("#ytll-overlay .band").boundingBox()
+      const controls = await tab.locator(".ytp-chrome-bottom").boundingBox()
+      if (width === 320) {
+        const line = await wrapped.boundingBox()
+        assert.ok(band.y >= controls.y + controls.height && band.y + band.height <= list.y + 1)
+        assert.ok(line.y >= band.y - 1 && line.y + line.height <= band.y + band.height + 1)
+      } else assert.ok(band.y + band.height <= controls.y)
+      assert.equal(await tab.evaluate(() => scrollY), 0)
+    }
+    await frame.locator("html").evaluate((node) => (node.style.fontSize = "200%"))
+    await screen(tab, "narrow-large")
+    const currentPosition = await frame.locator("li[aria-current]").evaluate(async (row) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const top = row.getBoundingClientRect().top
+      const header = document.querySelector("header").getBoundingClientRect().bottom
+      return { top, header, width: document.documentElement.scrollWidth, innerWidth, innerHeight }
+    })
+    const { top, header, width, innerWidth, innerHeight } = currentPosition
+    assert.ok(width <= innerWidth && top >= header - 1 && top <= innerHeight / 2, JSON.stringify(currentPosition))
+    await frame.locator("html").evaluate((node) => (node.style.fontSize = ""))
+    await tab.setViewportSize({ width: 1280, height: 820 })
+    await save({ placement: "over" })
+    await tab.waitForFunction(() => document.querySelector("ytd-app").getBoundingClientRect().left === 460)
     await at(2000)
     await frame.locator("li[aria-current] p", { hasText: "No." }).waitFor()
     const bookmark = frame.locator("li[aria-current]").getByRole("button", { name: "フレーズに保存" })
@@ -321,6 +396,7 @@ async function run() {
     await frame.locator("#query").fill("")
     await tab.locator("#ytll-dock").getByRole("button", { name: "たたむ" }).click()
     await tab.waitForFunction(() => document.querySelector("ytd-app").getBoundingClientRect().left === 44)
+    await checkGuide(44)
     const openList = tab.locator("#ytll-dock").getByRole("button", { name: "字幕の一覧を開く" })
     await openList.locator("svg").waitFor()
     assert.equal(await openList.textContent(), "")
@@ -330,8 +406,15 @@ async function run() {
     await save({ list: "inside" })
     await tab.waitForFunction(() => document.querySelector("#movie_player > #ytll-dock"))
     assert.equal(await tab.evaluate(() => document.querySelector("ytd-app").getBoundingClientRect().left), 0)
+    await checkGuide(0)
     await frame.locator("#list li").nth(3).waitFor()
     await screen(tab, "list-inside")
+    await save({ placement: "below", count: 3 })
+    await tab.locator("video[data-ytll-fit]").waitFor()
+    const edge = await tab.locator("#ytll-dock .edge").boundingBox()
+    assert.ok(edge.y + edge.height <= (await tab.locator("#ytll-overlay .band").boundingBox()).y + 1)
+    await save({ placement: "over", count: 1 })
+    await tab.locator("video[data-ytll-fit]").waitFor({ state: "detached" })
     const title = tab.locator("#ytll-dock h2")
     const grip = await title.boundingBox()
     await tab.mouse.move(grip.x + 20, grip.y + 8)
@@ -446,6 +529,7 @@ async function run() {
     await tab.bringToFront()
     await menu.goto(ext + "/menu.html")
     await menu.locator("#locations").waitFor()
+    await menu.getByText("サーバー稼働中", {exact: true}).waitFor()
     const planUrl = await menu.getByRole("link", { name: "プランの使用率" }).getAttribute("href")
     assert.equal(planUrl, origin + "/#settings/usage")
     await menu.locator("#placement").selectOption("below")
@@ -509,6 +593,7 @@ async function run() {
     const web = await context.newPage()
     await web.setViewportSize({ width: 1180, height: 820 })
     await web.goto(origin + "/#settings")
+    await web.getByText("サーバー稼働中", {exact:true}).waitFor()
     await web.getByLabel("記録先のフォルダー").waitFor()
     assert.equal(await web.evaluate(() => document.documentElement.dataset.theme), "dark")
     assert.equal(await web.getByLabel("英語", { exact: true }).isChecked(), false)
@@ -584,10 +669,56 @@ async function run() {
     await web.evaluate(() => document.querySelector("[name=git_dir]").scrollIntoView({ block: "center" }))
     await web.waitForTimeout(700) // the page scrolls smoothly
     await screen(web, "settings-dark")
+    await web.locator("#set-subtitle_dir").scrollIntoViewIfNeeded()
+    assert.equal(await web.locator(".choose-folder svg").count(), 3)
+    const captions = path.join(work, "見本", "字幕")
+    const movies = path.join(work, "動画")
+    await web.getByLabel("字幕の保存先", { exact: true }).fill(captions)
+    await web.getByLabel("動画の保存先", { exact: true }).fill(movies)
+    await web.getByLabel("作成した動画をGoogle Driveにも保存する").check()
+    await web.getByLabel("PCに動画を残す日数").fill("14")
+    await web.getByRole("button", { name: "保存先を適用" }).click()
+    await web.getByText("保存先を適用しました。").waitFor()
+    const destinations = await getSettings()
+    assert.equal(destinations.subtitle_dir, captions)
+    assert.equal(destinations.video_dir, movies)
+    assert.equal(destinations.video_keep_days, 14)
+    assert.equal(destinations.video_drive, "on")
+    await web.route("**/api/exports/choose", (route) => route.fulfill({ json: { folder: movies } }))
+    await web.getByRole("button", {name:"字幕の保存先を選ぶ"}).click()
+    await web.getByText("変更はまだ適用されていません。").waitFor()
+    assert.equal((await getSettings()).subtitle_dir, captions)
+    await web.goto(origin + "/#history")
+    await web.getByRole("heading", {name:"視聴履歴"}).waitFor()
+    await web.goto(origin + "/#settings/storage")
+    await web.locator("#set-subtitle_dir").waitFor()
+    assert.equal(await web.locator("#set-subtitle_dir").inputValue(), movies)
+    await web.locator("fieldset").filter({has: web.locator("#set-subtitle_dir")}).getByRole("button", {name:"元に戻す"}).click()
+    await web.reload()
+    await web.locator("#set-subtitle_dir").waitFor()
+    assert.equal(await web.getByLabel("字幕の保存先", {exact:true}).inputValue(), captions)
+    const inAnotherTab = (subtitle_dir) => web.evaluate(async (subtitle_dir) => {
+      const response = await fetch("/api/settings", {
+        method: "POST", headers: { "X-YTLL": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ subtitle_dir }),
+      })
+      if (!response.ok) throw new Error(await response.text())
+    }, subtitle_dir)
+    const nextFolder = path.join(captions, "後半")
+    await web.getByLabel("PCに動画を残す日数").fill("30")
+    await inAnotherTab(nextFolder)
+    await web.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await web.waitForFunction((path) => document.querySelector("#set-subtitle_dir").value === path, nextFolder)
+    assert.equal(await web.getByLabel("PCに動画を残す日数").inputValue(), "30")
+    await inAnotherTab(captions)
+    await web.getByRole("button", { name: "保存先を適用" }).click()
+    await web.getByText("保存先を適用しました。").waitFor()
+    assert.equal((await getSettings()).subtitle_dir, captions)
+    assert.equal((await getSettings()).video_keep_days, 30)
     const folder = web.getByLabel("記録先のフォルダー")
     const localPath = path.join(work, "学習記録")
     await web.route("**/api/git/choose", (route) => route.fulfill({ json: { folder: localPath } }))
-    await web.getByRole("button", { name: "フォルダーを選ぶ" }).click()
+    await web.getByRole("button", { name: "学習記録の保存先を選ぶ" }).click()
     await web.waitForFunction((p) => document.querySelector("#set-git_dir").value === p, localPath)
     assert.equal((await getSettings()).git_dir, "")
     await web.getByRole("button", { name: "このPCに保存" }).click()
@@ -617,7 +748,7 @@ async function run() {
     await web.getByText("nixos や user@nixos の形", { exact: false }).waitFor()
     await sender.fill("nixos")
     await sender.press("Tab")
-    await web.getByText("設定を保存しました。").waitFor()
+    await web.getByText("送信に使う PCを保存しました。").waitFor()
     await sender.scrollIntoViewIfNeeded()
     await web.waitForTimeout(700)
     await screen(web, "settings-hermes")

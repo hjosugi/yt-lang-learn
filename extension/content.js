@@ -68,12 +68,14 @@
 
   const CSS = `
     :host { position: absolute; inset: 0; pointer-events: none; font: 14px/1.6 Roboto, "Noto Sans CJK JP", sans-serif; }
+    :host(.inline) { position: relative; display: block; }
     ${YtllCaption.CSS}
     .stack { position: absolute; left: 0; visibility: hidden; }
     .stack.placed { visibility: visible; }
     .band { position: absolute; inset: auto 0 0; background: var(--box-solid); }
     .fixed .stack { inset: 0; margin: auto; align-content: safe center; overflow-y: auto; pointer-events: auto; }
     .fixed .tools { position: absolute; right: 0; bottom: var(--band-room); z-index: 1; margin: 0; padding: 0; }
+    :host(.inline) .fixed .tools { bottom: 0; }
     .fixed .stack:hover ~ .tools, .fixed .tools:hover { opacity: 1; }
     .fixed .move, .fixed .fold { display: none; }
     .fixed .stack { width: 100%; }
@@ -141,7 +143,7 @@
   function mount() {
     const host = player()
     if (!host) return false
-    if (ui?.root.parentElement === host) return true
+    if (ui?.host === host && ui.root.isConnected) return true
     ui?.root.remove()
     const root = document.createElement("div")
     root.id = "ytll-overlay"
@@ -198,7 +200,7 @@
       seek(Number(word.dataset.start) - 80, true)
     })
     host.append(root)
-    ui = { root, frame, stack, tools, unfold, message, band }
+    ui = { host, root, frame, stack, tools, unfold, message, band }
     shown = ""
     return true
   }
@@ -216,8 +218,13 @@
     fitVideo.remove()
   }
 
-  function reserveBand(height, room, size) {
-    const fixed = room > 0
+  function reserveBand(height, fixed, floor, size, inline) {
+    const parent = inline || ui.host
+    if (ui.root.parentElement !== parent) parent.append(ui.root)
+    ui.root.classList.toggle("inline", Boolean(inline))
+    ui.root.style.height = inline ? size + "px" : ""
+    const bottom = inline ? 0 : floor + 8
+    const room = size + bottom
     ui.frame.classList.toggle("fixed", fixed)
     if (fixed) {
       ui.frame.style.setProperty("--band-room", room + "px")
@@ -229,21 +236,25 @@
       ui.stack.style.top = ""
       return
     }
-    if (video !== fitted) {
-      clearBand()
-      fitted = video
-      fitted.setAttribute("data-ytll-fit", "")
+    const top = inline ? 0 : height - room
+    if (inline) clearBand()
+    else {
+      if (video !== fitted) {
+        clearBand()
+        fitted = video
+        fitted.setAttribute("data-ytll-fit", "")
+      }
+      const rule = `video[data-ytll-fit] { width: 100% !important; height: ${top}px !important;
+        left: 0 !important; top: 0 !important; object-fit: contain !important; background: black !important; }
+        .html5-video-player > #ytll-dock { bottom: ${room}px !important; }`
+      if (fitVideo.textContent !== rule) fitVideo.textContent = rule
+      if (!fitVideo.isConnected) document.head.append(fitVideo)
     }
-    const top = height - room
-    const rule = `video[data-ytll-fit] { width: 100% !important; height: ${top}px !important;
-      left: 0 !important; top: 0 !important; object-fit: contain !important; background: black !important; }`
-    if (fitVideo.textContent !== rule) fitVideo.textContent = rule
-    if (!fitVideo.isConnected) document.head.append(fitVideo)
     ui.band.style.height = size + "px"
-    ui.band.style.bottom = room - size + "px"
+    ui.band.style.bottom = bottom + "px"
     ui.band.style.setProperty("--box-solid", settings.boxColor)
     ui.stack.style.top = top + "px"
-    ui.stack.style.bottom = room - size + "px"
+    ui.stack.style.bottom = bottom + "px"
     ui.stack.style.left = "0"
     ui.stack.style.maxHeight = size + "px"
     ui.stack.style.overflowY = "auto"
@@ -260,9 +271,12 @@
     const now = Date.now()
     ui.message.hidden = !(notice.text && now < notice.until)
     if (!ui.message.hidden && ui.message.textContent !== notice.text) ui.message.textContent = notice.text
-    const host = ui.root.parentElement
+    const host = ui.host
     const late = live || recording
-    const able = settings.on && video && !inAd() && !replay
+    const failed = video?.error || host.classList.contains("ytp-error") ||
+      host.querySelector(".ytp-error, yt-playability-error-supported-renderers")?.offsetHeight
+    const enabled = settings.on && !failed && !inAd()
+    const able = enabled && video && !replay
     const paged = settings.count > 1 && settings.advance === "page"
     const found = able ? ytllVisible(groups, video.currentTime * 1000, settings, late, pageStart) : []
     if (paged && found.length) pageStart = found[0].start
@@ -270,8 +284,14 @@
     ui.currentCue = active.length ? active[Math.max(0, ytllIndexAt(active, video.currentTime * 1000))] : null
     // Comments that other extensions send across the video stay under the subtitles. YouTube's own
     // menu stays above them.
+    const height = host.clientHeight || 360
+    const width = host.clientWidth || 640
+    const fixed = enabled && settings.placement === "below" && !settings.folded
+    // On a phone-sized player, squeezing two languages and controls into
+    // the frame leaves barely any picture. Use the list's space below it.
+    const inline = fixed && width < 640 ? YtllDock.belowPlayer() : null
     const menu = host.querySelector(".ytp-settings-menu")
-    const layer = menu && menu.style.display !== "none" && menu.offsetHeight ? "40" : "2147483647"
+    const layer = inline ? "auto" : menu && menu.style.display !== "none" && menu.offsetHeight ? "40" : "2147483647"
     if (ui.root.style.zIndex !== layer) ui.root.style.zIndex = layer
     ui.frame.classList.toggle("awake", !host.classList.contains("ytp-autohide"))
     ui.unfold.hidden = !(able && settings.folded && groups.length)
@@ -279,13 +299,11 @@
     const covered = found.length > 0 || Boolean(replay)
     if (covered && !nativeCaptions.isConnected) document.head.append(nativeCaptions)
     if (!covered && nativeCaptions.isConnected) nativeCaptions.remove()
-    const height = ui.root.clientHeight || 360
-    const width = ui.root.clientWidth || 640
-    const fixed = settings.on && settings.placement === "below" && !settings.folded && !inAd()
     const floor = fixed ? Math.max(48, host.querySelector(".ytp-chrome-bottom")?.offsetHeight || 0) : controls(host)
     const fontSize = ytllFontSize(settings, height)
     // Grouping and settings invalidate 'shown'. A time tick only moves the active word.
-    const key = [active.at(-1)?.start, active.length, height, width, floor, fixed, fitted === video].join("|")
+    const key = [active.at(-1)?.start, active.length, height, width, floor, fixed, fitted === video,
+      inline && innerHeight].join("|")
     ui.stack.classList.toggle("paused", Boolean(video?.paused))
     if (key === shown) {
       if (video) wordClock?.(video.currentTime * 1000)
@@ -295,8 +313,19 @@
     shown = key
     const lines = Number(settings.source) + Number(settings.target)
     const perCue = lines * 1.4 + (settings.speaker ? 1.1 : 0) + 0.8
-    const bandSize = Math.min(Math.floor(height * 0.5), Math.ceil(fontSize * settings.count * perCue) + 12)
-    reserveBand(height, fixed ? Math.min(height * 0.75, bandSize + floor + 8) : 0, bandSize)
+    // On a short player the controls must still fit below the scrollable subtitle band.
+    const available = Math.max(0, Math.floor(height * 0.75) - floor - 8)
+    const limit = inline ? Math.floor(innerHeight / 2) : Math.min(available, Math.floor(height / 2))
+    const layout = [
+      videoId, width, height, Boolean(inline), fontSize, settings.captionWidth, settings.font,
+      settings.weight, settings.count, settings.speaker, settings.source, settings.target,
+    ].join("|")
+    if (ui.bandLayout !== layout) {
+      ui.bandLayout = layout
+      ui.bandSize = Math.ceil(fontSize * settings.count * perCue) + 12
+    }
+    const bandSize = Math.min(limit, ui.bandSize)
+    reserveBand(height, fixed, floor, bandSize, inline)
     ui.unfold.style.left = `${Math.min(88, Math.max(12, settings.x))}%`
     ui.unfold.style.bottom = `${Math.max((height * settings.bottom) / 100, floor + 8)}px`
     ui.stack.classList.toggle("placed", active.length > 0)
@@ -350,14 +379,21 @@
     for (const previous of ui.stack.querySelectorAll(".cue")) previous.remove()
     ui.stack.append(...boxes)
     if (fixed) {
-      ui.stack.scrollTop = paged ? 0 : ui.stack.scrollHeight
+      // Wrapped text can exceed the line estimate. Keep the extra room for this
+      // layout so the picture doesn't jump back and forth with each sentence.
+      const needed = Math.min(limit, ui.stack.scrollHeight)
+      if (needed > bandSize) {
+        ui.bandSize = needed
+        reserveBand(height, fixed, floor, needed, inline)
+      }
+      ui.stack.scrollTop = paged ? 0 : boxes.at(-1).offsetTop
       wordClock(video.currentTime * 1000)
       return
     }
     // Keep the current utterance readable at both high zoom and high placement.
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
-    const room = height * 0.95
+    const room = Math.max(0, height * 0.98 - floor - 8)
     while (!paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
     if (ui.stack.offsetHeight - extra > room) {
       ui.stack.style.maxHeight = room + "px"
@@ -798,7 +834,7 @@
         count: total,
         title: videoId ? details().title : "",
         ms: position(),
-        playerHeight: ui?.root.clientHeight,
+        playerHeight: ui?.host.clientHeight,
         ...(sendCues ? { captionKey, cues } : {}),
       })
     } else if (message.type === "miss") {
