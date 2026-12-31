@@ -74,7 +74,7 @@
     :host(.inline) { position: relative; display: block; }
     ${YtllCaption.CSS}
     .stack { position: absolute; left: 0; visibility: hidden; }
-    .stack.placed { visibility: visible; }
+    .stack.placed { visibility: visible; pointer-events: auto; }
     .band { position: absolute; inset: auto 0 0; background: var(--box-solid); }
     .fixed .stack { inset: 0; margin: auto; align-content: safe center; overflow-y: auto; pointer-events: auto; }
     .fixed .tools { position: absolute; right: 0; bottom: var(--band-room); z-index: 1; margin: 0; padding: 0; }
@@ -357,12 +357,13 @@
     const key = [active.at(-1)?.start, active.length, height, width, floor, fixed, fitted === video,
       inline && innerHeight].join("|")
     ui.stack.classList.toggle("paused", Boolean(video?.paused))
-    if (key === shown) {
+    if (key === shown && (!ui.fittedCue || ui.fittedCue === ui.currentCue)) {
       if (video) wordClock?.(video.currentTime * 1000)
       return
     }
     wordClock = null
     shown = key
+    ui.fittedCue = null
     const lines = Number(settings.source) + Number(settings.target)
     const perCue = lines * 1.4 + (settings.speaker ? 1.1 : 0) + 0.8
     // On a short player the controls must still fit below the scrollable subtitle band.
@@ -398,11 +399,28 @@
     const boxes = active.map((cue, index) => {
       const past = !paged && index < active.length - 1
       const { node, clock } = YtllCaption.build(cue, settings, { ...look, past })
-      node.addEventListener("pointerenter", () => {
+      // On the way up to the toolbar the pointer crosses earlier captions.
+      // Switch rows only when it rests, not on each intermediate pointerenter.
+      let hover
+      const point = () => {
+        clearTimeout(hover)
+        if (!ui?.stack.contains(node)) return
         ui.stack.querySelector(".pointed")?.classList.remove("pointed")
         ui.pointed = cue
         node.classList.add("pointed")
+        updateBookmark()
+      }
+      const aim = () => {
+        if (!ui.pointed || ui.pointed === cue) return point()
+        clearTimeout(hover)
+        hover = setTimeout(point, 140)
+      }
+      node.addEventListener("pointerenter", aim)
+      node.addEventListener("pointermove", () => {
+        if (ui.pointed !== cue) aim()
       })
+      node.addEventListener("pointerdown", point)
+      node.addEventListener("pointerleave", () => clearTimeout(hover))
       if (clock) clocks.push(clock)
       return node
     })
@@ -419,7 +437,7 @@
       const current = boxes[index]
       if (!current) return
       current.setAttribute("aria-current", "true")
-      if (ui.stack.style.overflowY === "auto") {
+      if (fixed && ui.stack.style.overflowY === "auto") {
         const top = current.offsetTop
         const bottom = top + current.offsetHeight
         if (top < ui.stack.scrollTop || bottom > ui.stack.scrollTop + ui.stack.clientHeight) {
@@ -446,7 +464,20 @@
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
     const room = Math.max(0, height * 0.98 - floor - 8 - extra)
-    while (!paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
+    if (paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) {
+      // Only a page that cannot fit needs reflow when its active cue changes.
+      // Keep the box indices for wordClock, even for detached neighbours.
+      ui.fittedCue = ui.currentCue
+      const index = active.indexOf(ui.currentCue)
+      let first = 0, last = boxes.length - 1
+      while (first < last && ui.stack.offsetHeight - extra > room) {
+        if (index - first > last - index) boxes[first++].remove()
+        else boxes[last--].remove()
+      }
+    } else if (!paged) {
+      while (boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
+    }
+    ui.stack.scrollTop = 0
     if (ui.stack.offsetHeight - extra > room) {
       ui.stack.style.maxHeight = (room + extra) + "px"
       ui.stack.style.overflowY = "auto"
@@ -942,6 +973,7 @@
         ms: position(),
         playerHeight: ui?.host.clientHeight,
         listBelow: YtllDock.narrow(),
+        belowOnly: YtllDock.belowOnly(),
         ...(sendCues ? { captionKey, cues } : {}),
       })
     } else if (message.type === "miss") {

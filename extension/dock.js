@@ -248,9 +248,13 @@ const YtllDock = (() => {
     pushed.remove()
   }
 
+  // The minimum width of the in-picture list leaves no room for the
+  // subtitle controls on a phone. Keep the preference for a wider window.
+  const belowOnly = () => innerWidth < 640 && !document.fullscreenElement
+
   /** Called on every tick: `player` is null while no video is open. */
   function show(next, player) {
-    const wanted = player ? next.list : "none"
+    const wanted = !player ? "none" : next.list === "inside" && belowOnly() ? "left" : next.list
     // A playback tick still has the old coordinates until the pointer is released.
     if (dragging && wanted === place) return
     settings = { ...next }
@@ -281,5 +285,5 @@ const YtllDock = (() => {
     return place === "left" && innerWidth < NARROW && !document.fullscreenElement ? root : null
   }
 
-  return { show, remove, belowPlayer, narrow: () => innerWidth < NARROW }
+  return { show, remove, belowPlayer, belowOnly, narrow: () => innerWidth < NARROW }
 })()

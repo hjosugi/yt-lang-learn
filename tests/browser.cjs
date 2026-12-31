@@ -379,7 +379,7 @@ async function run() {
     await web.getByLabel("聞こえた言葉のメモ").fill("Y'know")
     await button("原文を見る").click()
     await web.getByText("同じ表現の別の形です。", { exact: false }).waitFor()
-    assert.equal(await web.locator(".reveal bdi").textContent(), "Y'know")
+    assert.equal(await web.locator(".reveal bdi:visible").textContent(), "Y'know")
     const lessonRequests = clips.length
     await web
       .locator(".sentence .timed-word")
@@ -402,6 +402,8 @@ async function run() {
     assert.equal(await lessonAudio.evaluate((node) => node.playbackRate), 1)
     await button("原文を見る").click()
     await button("意味と自己評価へ").click()
+    await web.getByText("対象の表現", { exact: false }).waitFor()
+    assert.equal(await web.locator(".reveal strong + bdi").last().textContent(), "You know")
     await button("聞き直して分かった").click()
     await web.getByText("2 / 3 問終了").waitFor()
     await web.getByText("を評価しました。次回の復習は", { exact: false }).waitFor()

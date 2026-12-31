@@ -16,8 +16,10 @@ function show() {
   $("count").value = settings.count === 1 ? "1" : settings.count + "-" + settings.advance
   $("auto-size").checked = !settings.fontSize
   if (document.activeElement !== $("font-size")) $("font-size").value = ytllFontSize(settings, state?.playerHeight)
+  const list = state?.belowOnly && settings.list === "inside" ? "left" : settings.list
   for (const button of document.querySelectorAll("[data-list]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.list === settings.list && !settings.listFolded))
+    button.hidden = Boolean(state?.belowOnly && button.dataset.list === "inside")
+    button.setAttribute("aria-pressed", String(button.dataset.list === list && !settings.listFolded))
   }
 }
 

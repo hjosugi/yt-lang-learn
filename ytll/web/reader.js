@@ -502,7 +502,7 @@ export async function reader(root, video, offline, at) {
     status.textContent = range + "　元の字幕 " + page.total.toLocaleString("ja-JP") + "区間"
     if (page.rows.length) {
       select(page.index, play)
-      if (!play && current && params.at !== undefined)
+      if (!play && current && params.at !== undefined && document.activeElement !== search)
         scrollToScene(current.row)
     } else list.append(el("li.empty", {}, search.value ? "一致する字幕はありません。" : "字幕は準備中です。"))
   }
