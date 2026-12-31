@@ -17,8 +17,9 @@ ol > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0
 ol > li.same { border-top: 0; }
 ol > li:has(+ .same) { border-bottom-color: transparent; }
 .when { padding: 0 var(--space-1); border: 0; border-radius: var(--bs-border-radius-sm); background: none; color: var(--quiet);
-  font-size: var(--text-note); line-height: 1.75; font-variant-numeric: tabular-nums; min-width: 4.25rem; text-align: end; }
-.when:hover { color: var(--red-text); text-decoration: underline; }
+  font-size: var(--text-note); line-height: 1.75; font-variant-numeric: tabular-nums; min-width: 4.25rem; text-align: end;
+  text-decoration: underline; text-underline-offset: .2em; }
+.when:hover { color: var(--red-text); }
 .voice-name { padding: 0; border: 0; background: none; text-align: start; }
 button.voice-name:hover { text-decoration: underline; text-underline-offset: .2em; }
 .rename { display: flex; gap: var(--space-2); padding-block: var(--space-1); }

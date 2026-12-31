@@ -170,8 +170,10 @@ function centerCurrent(behavior = "auto") {
 // A seek while the list is folded, a resize or larger text can move the
 // current line out of sight even when playback is paused.
 function resizeList() {
-  // When large text wraps the controls, let them scroll out of the way.
-  header.style.position = header.offsetHeight > innerHeight / 2 ? "static" : ""
+  // Keep search reachable if there is room for a bilingual turn underneath.
+  // At high zoom, allow scrolling so the header never covers the whole list.
+  const lineHeight = parseFloat(getComputedStyle(document.body).lineHeight)
+  header.style.position = innerHeight - header.offsetHeight < 5 * lineHeight ? "static" : ""
   centerCurrent("instant")
 }
 const layout = new ResizeObserver(resizeList)

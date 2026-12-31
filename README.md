@@ -291,9 +291,13 @@ hermes cron run yt-lang-learn    # すぐに1回試す
 
 ## 開発
 
+字幕メニューと設定、音声の取り込み、サーバーの接続表示、動画ごとの言語・話者数は `src/extension/` の TypeScript を編集します。`npm ci` のあと `npm run build` で `extension/` の JavaScript を更新し、両方をコミットします。利用時に Node.js は不要です。
+
 ```sh
 uv run pytest
-node --test tests/*.test.js
+npm ci
+npm run check
+npm test
 uv run ruff check . && uv run ruff format --check .
 ```
 

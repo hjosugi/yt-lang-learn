@@ -1,0 +1,56 @@
+// Edit src/extension/connection.ts, then run npm run build.
+"use strict"
+
+// Only poll while someone is looking. Never replay an interrupted save or translation.
+interface LocalServer {
+  app: string
+  version: string
+}
+
+function ytllWatchServer<T extends LocalServer>(
+  probe: () => Promise<T | null>,
+  report: (server: T | null) => void = () => {},
+) {
+  const label = document.querySelector<HTMLElement>("#server-state")!
+  const help = document.querySelector<HTMLElement>("#server-help")!
+  const retry = document.querySelector<HTMLButtonElement>("#reconnect")!
+  let pending = false
+  let timer: number | undefined
+  async function check() {
+    if (pending) return
+    pending = retry.disabled = true
+    if (!help.hidden) retry.textContent = "確認中…"
+    clearTimeout(timer)
+    let result: T | null = null
+    try {
+      result = await probe()
+    } catch {
+      // An unavailable server and an unreachable one cannot be distinguished here.
+    }
+    const connected = result?.app === "ytll"
+    if (help.hidden !== connected || !label.dataset.state) {
+      label.dataset.state = connected ? "up" : "down"
+      label.textContent = connected ? "サーバー稼働中" : "サーバー未接続"
+      help.hidden = connected
+    }
+    label.title = connected && result ? "このPCの ytll " + result.version : "このPCの ytll から応答がありません"
+    pending = retry.disabled = false
+    retry.textContent = "接続を再確認"
+    if (!document.hidden) timer = setTimeout(check, connected ? 10000 : 3000)
+    report(connected ? result : null)
+  }
+  retry.onclick = async () => {
+    if (pending) return
+    await check()
+    if (!help.hidden) help.querySelector("details")!.open = true
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer)
+    else check()
+  })
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) check()
+  })
+  check()
+  return check
+}
