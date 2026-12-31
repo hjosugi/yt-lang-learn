@@ -357,7 +357,11 @@ async function run() {
     for (const [width, height] of [[780, 600], [320, 760]]) {
       await tab.setViewportSize({ width, height })
       await tab.waitForFunction(() => document.querySelector("#movie_player").nextElementSibling?.id === "ytll-dock")
-      if (width === 320) await tab.locator("#ytll-dock #ytll-overlay.inline").waitFor()
+      if (width === 320) {
+        await tab.locator("#ytll-dock #ytll-overlay.inline").waitFor()
+        // Moving the overlay to the dock redraws the caption on the next frame.
+        await wrapped.waitFor()
+      }
       const movie = await tab.locator("#movie_player").boundingBox()
       const list = await tab.locator("#ytll-dock .dock").boundingBox()
       assert.ok(list.y >= movie.y + movie.height - 1 && list.width <= width)
@@ -653,6 +657,22 @@ async function run() {
     await menu.evaluate(() => window.denyCapture())
     await menu.getByText(/音声は送信していません/).waitFor()
     assert.equal(await choice.isChecked(), false)
+    await menu.evaluate(() => { serverReady = false; showApiChoice() })
+    assert.ok(await menu.locator("#capture").isDisabled())
+    await menu.setViewportSize({ width: 320, height: 600 })
+    await menu.evaluate(async () => {
+      document.documentElement.style.fontSize = "200%"
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime)
+      chrome.runtime.sendMessage = async (message) => message.type === "capture-state"
+        ? {value:true, useApi:true} : send(message)
+      await refresh()
+      window.scrollTo(0, 0)
+    })
+    const stop = menu.getByRole("button", {name:"取り込みを停止"})
+    assert.ok(await stop.isEnabled())
+    assert.ok(await stop.evaluate(button => button.getBoundingClientRect().bottom <= innerHeight))
+    await screen(menu, "recording-320-200")
+    await menu.setViewportSize({ width:512, height:600 })
     await menu.reload()
     await menu.locator("#locations").waitFor()
     const change = menu.locator("#recognition summary")

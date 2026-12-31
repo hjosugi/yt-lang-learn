@@ -12,6 +12,9 @@ main.stack { gap: var(--space-2); }
 header, #audio { padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
 #api-price { display: block; text-wrap: balance; }
 #api-setup code { color: var(--ink); font-size: inherit; overflow-wrap: anywhere; }
+/* Keep Stop visible even at large text sizes when reopening the popup. */
+#audio:has(#recording.active) { order: -2; }
+#audio:has(#recording.active) + #api-live { order: -1; }
 #recording.active { color: var(--red-text); font-weight: 600; }
 #recording.active::before { content: ""; display: inline-block; border-radius: 50%; background: currentColor;
   width: .75em; height: .75em; margin-right: var(--space-2); }

@@ -1,6 +1,6 @@
 import { action, api, day, el, onPage } from "./app.js"
 
-const title = "プランの使用率"
+const title = "翻訳プランの使用率"
 const maxAge = 5 * 60 * 1000
 // Pass a just-checked snapshot to the translation form in the same tab only.
 let handoff

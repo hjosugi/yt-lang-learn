@@ -161,7 +161,6 @@ async function refresh() {
     if (capturing)
         $("api-live").hidden = !capture?.useApi || Boolean(apiError);
     $("capture").className = capturing ? "btn btn-primary" : "btn btn-outline-secondary";
-    $("capture").disabled = !capturing && Boolean(state?.offline);
     const messages = [capture?.status, ...Object.values(state?.status?.messages ?? {})].filter(Boolean);
     $("progress").hidden = !messages.length;
     $("status").textContent = messages.join("　");
@@ -193,7 +192,9 @@ function showApiChoice() {
     if ($("api-setup").hidden)
         $("api-setup").open = false;
     $("use-api").hidden = !apiAvailable || capturing || $("audio").hidden;
-    $("api-choice").disabled = Boolean(state?.offline);
+    const disconnected = !serverReady || Boolean(state?.offline);
+    $("capture").disabled = !capturing && disconnected;
+    $("api-choice").disabled = disconnected;
     if ($("use-api").hidden || $("api-choice").disabled)
         $("api-choice").checked = false;
     $("capture").textContent = capturing ? "取り込みを停止"
@@ -201,7 +202,7 @@ function showApiChoice() {
     if (!capturing)
         $("api-live").hidden = !$("api-choice").checked;
     if (!capturing)
-        $("recording").textContent = state?.offline ? "字幕の接続待ち"
+        $("recording").textContent = disconnected ? "字幕の接続待ち"
             : $("api-choice").checked ? "認識先　OpenAI" : "認識先　このPC";
 }
 $("api-choice").onchange = showApiChoice;
