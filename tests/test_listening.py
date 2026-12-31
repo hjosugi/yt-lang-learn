@@ -555,3 +555,22 @@ def test_visible_caption_mark_keeps_short_adjacent_and_grouped_lines(store):
     listening.mark(store, VID, 4000, 5990)
     assert listening.video_lesson(store, VID)[0]["context"] == "on the train."
     assert store.row("SELECT COUNT(*) AS n FROM misses")["n"] == 2
+
+
+def test_video_practice_groups_marks_with_same_playback_range(store):
+    seed(store)
+    first = listening.mark(store, VID, 2100)
+    second = listening.mark(store, VID, 0, 3000)
+    for at, expected in [(2100, first), (0, second)]:
+        same = [c for c in listening.video_lesson(store, VID, at) if c["start"] == 0]
+        assert len(same) == 1 and same[0]["miss"] == expected
+    assert len(store.rows("SELECT id FROM misses")) == 2
+
+
+def test_cancelled_captions_are_not_silently_pending(store):
+    listening.mark(store, VID, 2000)
+    store.queue_captions(VID, now())
+    store.run("UPDATE archive_jobs SET state='cancelled' WHERE video_id=?", VID)
+    assert listening.lesson(store)["pending"]["state"] == "cancelled"
+    store.run("UPDATE archive_jobs SET state='waiting' WHERE video_id=?", VID)
+    assert "state" not in listening.lesson(store)["pending"]

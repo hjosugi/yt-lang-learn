@@ -14,6 +14,15 @@ export async function showPhrases() {
     placeholder: "表現・訳・メモ・動画名を検索",
     "aria-label": "フレーズを探す",
   })
+  const clear = action(icon("close"), () => {
+    search.value = ""
+    lastScope = "total"
+    search.focus()
+    return load()
+  }, false, true)
+  clear.title = "検索を解除してすべて表示"
+  clear.setAttribute("aria-label", clear.title)
+  clear.hidden = !lastQuery
   const list = el("div.phrase-book")
   const filters = el("div")
   const status = el("span.note", { role: "status" })
@@ -47,7 +56,7 @@ export async function showPhrases() {
   let connections
   main.replaceChildren(
     el("div.bar.apart", {}, el("h1", {}, "フレーズ"), el("div.bar", {}, deliver, study)),
-    search,
+    el("div.bar", {}, search, clear),
     filters,
     list,
     pager,
@@ -81,7 +90,7 @@ export async function showPhrases() {
       { type: "button", "aria-label": p.text + " を再生", title: "この場面を再生", "aria-expanded": "false" },
       icon("play"),
     )
-    const progress = p.learning ? (p.due_at <= now ? "復習待ち" : "次回 " + day(p.due_at)) : "候補"
+    const progress = p.learning ? (p.due_at <= now ? "学習中・復習待ち" : "学習中・次回 " + day(p.due_at)) : "候補"
     const jump = p.video_id
       ? el(
           "a.note",
@@ -147,7 +156,7 @@ export async function showPhrases() {
       say(message)
     }
     const toggle = action(
-      p.learning ? "復習を止めて候補に戻す" : "学習に追加",
+      p.learning ? "候補に戻す" : "学習に追加",
       () => update({ learning: !p.learning }, p.learning ? "候補に戻しました。" : "学習中に追加しました。"),
       !p.learning,
       true,
@@ -177,17 +186,26 @@ export async function showPhrases() {
       el("div.stack.tight", {}, el("span.note", {}, progress), el("div.bar", {}, edit, toggle, remove)),
     )
     repeat.onclick = () => {
-      const same = current?.row === row
+      if (current?.row === row) return current.controls.toggle()
       closePlayer()
-      if (same) return
-      const controls = transport(p, p.offline, { tick, prefs: preferences })
-      const preview = el("div.phrase-preview", {}, controls.node)
+      const controls = transport(p, p.offline, {
+        tick, prefs: preferences, inlinePreview: true,
+        onPlaying: (playing) => {
+          if (current?.row !== row) return
+          const verb = playing ? "一時停止" : "再生"
+          repeat.setAttribute("aria-label", (repeat.title = p.text + " を" + verb))
+          repeat.replaceChildren(icon(playing ? "pause" : "play"))
+        },
+      })
+      const close = el("button.btn-close", {
+        type: "button", title: "プレーヤーを閉じる", "aria-label": "プレーヤーを閉じる",
+        onclick: () => { closePlayer(); repeat.focus() },
+      })
+      const preview = el("div.phrase-preview", {}, controls.node, close)
       current = { row, button: repeat, preview, controls, name: p.text }
-      repeat.setAttribute("aria-label", (repeat.title = "プレーヤーを閉じる"))
-      repeat.replaceChildren(icon("close"))
       repeat.setAttribute("aria-expanded", "true")
       row.classList.add("listening")
-      row.append(preview)
+      row.querySelector(".phrase-front").after(preview)
       controls.startOver()
     }
     return row
@@ -199,6 +217,7 @@ export async function showPhrases() {
     clearTimeout(timer)
     if (lastQuery !== search.value.trim()) start = 0
     lastQuery = search.value.trim()
+    clear.hidden = !lastQuery
     const params = new URLSearchParams({ view: "page", scope: lastScope, q: lastQuery, offset: start })
     const data = await readList("/api/phrases?" + params, () => load(start))
     if (seq !== ticket || signal.aborted) return
@@ -278,6 +297,7 @@ export async function showPhrases() {
   }
   search.oninput = (e) => {
     ticket++
+    clear.hidden = !search.value.trim()
     clearTimeout(timer)
     if (!e.isComposing) timer = setTimeout(find, 200)
   }

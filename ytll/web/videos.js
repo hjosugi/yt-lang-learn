@@ -1,6 +1,7 @@
 // The list of videos, and everything that can be done to one of them.
 import { action, api, readList, choice, clock, el, link, main, modal, onPage, say, switcher, watch } from "./app.js"
-import { destination, folderButton } from "./storage.js"
+import { icon } from "./player.js"
+import { destination } from "./storage.js"
 import { sceneSearch } from "./scenes.js"
 
 const SOURCES = { manual: "投稿者の字幕", auto: "自動字幕", asr: "音声認識", live: "再生中の音声" }
@@ -48,8 +49,8 @@ export function thumbnail(video, pos = 0) {
 const FILTERS = [
   ["all", "すべて"],
   ["new", "未視聴"],
-  ["halfway", "視聴中"],
-  ["finished", "視聴済み"],
+  ["halfway", "途中まで"],
+  ["finished", "終盤まで"],
 ]
 const STORAGE = [
   ["all", "指定なし"],
@@ -102,7 +103,9 @@ export async function showHistory() {
   const prev = action("前のページ", () => load(Math.max(0, current.offset - PAGE), true), false, true)
   const next = action("次のページ", () => load(current.offset + PAGE, true), false, true)
   const pages = el("div.bar", { hidden: true }, prev, next)
-  const update = action("更新", () => load(), false, true)
+  const update = action(icon("refresh"), () => load(), false, true)
+  update.title = "視聴履歴を更新"
+  update.setAttribute("aria-label", update.title)
   const menu = switcher("視聴状況", FILTERS, current.scope, (key) => {
     current.scope = key
     return load(0)
@@ -171,7 +174,7 @@ export async function showHistory() {
     if (offset && !data.items.length) return load(Math.max(0, offset - PAGE))
     current.offset = offset
     lastDraw = Date.now()
-    const snapshot = JSON.stringify(data) + current.order
+    const snapshot = JSON.stringify([data, current.order, current.q])
     if (previousData !== snapshot) {
       previousData = snapshot
       draw(data)
@@ -249,6 +252,7 @@ export async function showHistory() {
 }
 
 function videoRow(video, removed, grouped) {
+  const read = "#read/" + video.id + (current.q ? "?" + new URLSearchParams({ q: current.q }) : "")
   const from = resumeAt(video.last_pos, video.duration)
   const fact = (name, value) => [el("dt", {}, name), el("dd", {}, value)]
   const kind = SOURCES[video.source.split(":")[0]] || "字幕"
@@ -261,7 +265,7 @@ function videoRow(video, removed, grouped) {
     : "未視聴"
   const summary = [
     video.channel,
-    video.viewing === "finished" ? "視聴済み" : video.viewing === "halfway" ? "視聴中" : "",
+    video.viewing === "finished" ? "終盤まで" : video.viewing === "halfway" ? "途中まで" : "",
     at + (video.times ? " に視聴" : " に追加"),
     video.downloaded ? (video.audio_only ? "音声をPCに保存済み" : "動画をPCに保存済み") : "",
     video.pending ? "聞き逃し " + video.pending + "件" : "",
@@ -281,7 +285,7 @@ function videoRow(video, removed, grouped) {
           {},
           el(
             "a.name",
-            { href: "#read/" + video.id, title: (video.title || video.id) + " の字幕を読む" },
+            { href: read, title: (video.title || video.id) + " の字幕を読む" },
             video.title || video.id,
           ),
         ),
@@ -298,7 +302,7 @@ function videoRow(video, removed, grouped) {
           from ? "YouTube で " + clock(from) + " から見る" : "YouTube で見る",
         ),
         el("a.btn.btn-outline-secondary.btn-sm", { href: "#practice/" + video.id }, "聞き取り"),
-        el("a.btn.btn-outline-secondary.btn-sm", { href: "#read/" + video.id }, "字幕を読む"),
+        el("a.btn.btn-outline-secondary.btn-sm", { href: read }, "字幕を読む"),
         videoMenu(video, removed, true),
       ),
     ),
@@ -554,7 +558,7 @@ function addVideos(refresh) {
     "div.stack.tight",
     { hidden: true },
     el("label", { htmlFor: "takeout" }, "Google Takeout の再生履歴 (JSON)"),
-    el("div.bar", {}, folderButton("再生履歴のJSONファイルを選ぶ", () => file.click()), file, filename),
+    el("div.bar", {}, action("JSONファイルを選ぶ", () => file.click()), file, filename),
     el("p.note", {}, "動画と視聴した日時をこの PC に登録します。"),
     el(
       "div.form-check",

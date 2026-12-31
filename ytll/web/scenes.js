@@ -1,10 +1,78 @@
 // One player for all examples, even when a phrase occurs thousands of times.
 import { action, api, clock, el, modal, onPage, say } from "./app.js"
-import { spokenText, stopSound, transport } from "./player.js"
+import { icon, spokenText, stopSound, transport } from "./player.js"
 
-export async function savePhrase(card) {
-  const result = await api("/api/phrases", card)
-  say(result.new ? "フレーズに保存しました。" : "保存済みのフレーズです。")
+// Match Store.save_phrase: a saved excerpt does not mark the whole line as saved.
+// Read the marks once per video on this page, even when stepping through a long transcript.
+const marks = new Map()
+let pageSignal
+const phraseKey = (phrase) => JSON.stringify([phrase.start,
+  Array.from(phrase.text.trim().replace(/\s+/g, " ")).slice(0, 500).join("")])
+
+function savedPhrases(id) {
+  const { signal } = onPage()
+  if (pageSignal !== signal) {
+    pageSignal = signal
+    marks.clear()
+    window.addEventListener("focus", () => {
+      marks.clear()
+      for (const button of document.querySelectorAll(".save-phrase")) button.refresh()
+    }, { signal })
+  }
+  if (!marks.has(id)) {
+    const saved = new Set()
+    const ready = api("/api/phrases?view=marks&video=" + encodeURIComponent(id)).then((rows) => {
+      for (const row of rows) if (row.learning) saved.add(phraseKey(row))
+    }).catch(() => {
+      // An unavailable status must not prevent a deliberate save.
+      if (marks.get(id)?.saved === saved) marks.delete(id)
+    })
+    marks.set(id, { saved, ready })
+  }
+  return marks.get(id)
+}
+
+export function phraseButton(card, small = false) {
+  let key, pending = false, selection = false
+  const button = action("フレーズに保存", async () => {
+    const phrase = card
+    pending = true
+    try {
+      const result = await api("/api/phrases", phrase)
+      marks.get(phrase.video_id)?.saved.add(phraseKey(phrase))
+      if (!button.isConnected) return
+      for (const save of document.querySelectorAll(".save-phrase")) save.refresh()
+      say(result.new ? "フレーズに保存しました。" : "保存済みのフレーズです。")
+    } finally {
+      pending = false
+      if (button.isConnected) button.refresh()
+    }
+  }, false, small)
+  button.classList.add("save-phrase")
+  function paint(saved) {
+    const text = saved ? (selection ? "選択範囲を保存済み" : "フレーズに保存済み")
+      : selection ? "選択範囲を保存" : "フレーズに保存"
+    if (button.textContent !== text || !button.firstElementChild)
+      button.replaceChildren(icon(saved ? "check" : "bookmark"), text)
+    button.setAttribute("aria-disabled", String(saved || pending))
+    button.disabled = saved || pending
+  }
+  button.refresh = () => {
+    const state = savedPhrases(card.video_id)
+    const requested = key
+    paint(state.saved.has(key))
+    state.ready.then(() => {
+      if (key === requested && marks.get(card.video_id) === state) paint(state.saved.has(key))
+    })
+  }
+  button.setPhrase = (next, selected = false) => {
+    card = next
+    key = phraseKey(card)
+    selection = selected
+    button.refresh()
+  }
+  if (card) button.setPhrase(card)
+  return button
 }
 
 export function compareScenes(text, from) {
@@ -91,7 +159,7 @@ export function sceneSearch(query, from = null) {
       el("summary", {}, "原文と訳"),
       sentence,
       translation,
-      action("フレーズに保存", () => savePhrase({ ...item, context: item.text }), false, true),
+      phraseButton({ ...item, context: item.text }, true),
     )
     details.ontoggle = () => {
       if (details.isConnected) showText = details.open

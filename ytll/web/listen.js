@@ -1,7 +1,7 @@
 import { action, api, clock, day, el, link, main, modal, say, watch } from "./app.js"
 import { resumeAt, thumbnail, videoMenu } from "./videos.js"
 import { transport, stopSound, icon, passagePlayer, selectedSpan, spokenText } from "./player.js"
-import { savePhrase } from "./scenes.js"
+import { phraseButton } from "./scenes.js"
 import { reader } from "./reader.js"
 import { videoUsage } from "./usage.js"
 export { stopSound }
@@ -128,7 +128,7 @@ function question(card, finish, preferences) {
     if (controls) tick(controls.position())
     meaning.focus()
   })
-  const meaning = action("意味を見る", async () => {
+  const meaning = action(finish ? "意味と自己評価へ" : "意味を見る", async () => {
     meaning.hidden = true
     answer.hidden = false
     answer.querySelector("button")?.focus()
@@ -206,7 +206,7 @@ function question(card, finish, preferences) {
         "div.bar",
         {},
         again,
-        action("フレーズに保存", () => savePhrase(card)),
+        phraseButton(card),
       ),
     )
   }
@@ -403,10 +403,18 @@ export async function showReview() {
     disposePlayers(group)
     const current = cards[index]
     const finish = async (item, grade) => {
-      await api("/api/lesson/grade", { answers: [{ key: item.key, grade }] })
+      const result = await api("/api/lesson/grade", { answers: [{ key: item.key, grade }] })
       if (hash !== location.hash) return
       session.attempts.delete(item.key)
       await showReview()
+      if (hash !== location.hash) return
+      if (result.due_at) {
+        const phrase = Array.from(item.text)
+        const text = phrase.slice(0, 48).join("") + (phrase.length > 48 ? "…" : "")
+        main.querySelector(".section-heading")?.after(
+          el("p.note", { role: "status" }, "「" + text + "」を評価しました。次回の復習は " + day(result.due_at)),
+        )
+      }
       main.querySelector("h1")?.focus()
     }
     side.replaceChildren()
@@ -448,7 +456,7 @@ export async function showReview() {
           data.done >= data.limit
             ? "今日の聞き取りは完了です"
             : data.pending
-              ? "次の問題は字幕待ちです"
+              ? data.pending.state ? "次の問題には字幕の取得が必要です" : "次の問題は字幕待ちです"
               : "練習できる場面がありません",
         ),
         !data.done && !data.pending
@@ -469,7 +477,8 @@ export async function showReview() {
         el(
           "div.stack.tight",
           {},
-          el("h2", {}, "字幕待ちの聞き逃し"),
+          el("h2", {}, ["cancelled", "dismissed"].includes(data.pending.state) ? "字幕取得を中止した聞き逃し"
+            : data.pending.state === "failed" ? "字幕取得に失敗した聞き逃し" : "字幕待ちの聞き逃し"),
           el("a", { href: "#practice/" + video_id + "/" + at }, clock(at) + "　" + (title || "動画で確認")),
         ),
       )
@@ -570,14 +579,15 @@ export async function practice(id, mode = "practice", at = null) {
   const area = el("div.video-detail.stack", {}, about, heading, place)
   area.dataset.view = mode
   main.replaceChildren(area)
-  if (mode !== "visits" && !data.has_captions && !cards.length) {
+  if (mode !== "visits" && !data.has_captions && !cards.some((card) => card.text)) {
     const { state, message } = data.caption_job ?? {}
     const active = state === "waiting" || state === "running"
     const label = {
       failed: "字幕を取得できませんでした。", cancelled: "字幕の取得をキャンセルしました。",
       waiting: "字幕の取得待ちです。", running: "字幕を取得しています。",
     }[state] || "この動画にはまだ字幕がありません。"
-    place.append(el("p", {}, label, message ? "　" + message : ""))
+    const detail = message && !/^字幕の取得に失敗しました。?$/.test(message) && !label.startsWith(message)
+    place.append(el("p", {}, label, detail ? "　" + message : ""))
     if (active) {
       place.append(el("a", { href: "#exports" }, "作成状況を開く"))
       waitForCaptions(id, mode, at, place)
@@ -634,8 +644,8 @@ export async function practice(id, mode = "practice", at = null) {
     tabs.querySelector('a[href^="#read/"]').href = "#read/" + id + "/" + card.start
     const controls = el("div.bar.scene-nav")
     if (cards.length > 1) {
-      const prev = action("前へ", () => draw((index + cards.length - 1) % cards.length), false, true)
-      const next = action("次へ", () => draw((index + 1) % cards.length), false, true)
+      const prev = action(index === 0 ? "最後へ" : "前へ", () => draw((index + cards.length - 1) % cards.length), false, true)
+      const next = action(index === cards.length - 1 ? "最初へ" : "次へ", () => draw((index + 1) % cards.length), false, true)
       prev.prepend(icon("previous"))
       next.append(icon("next"))
       controls.append(prev, next)

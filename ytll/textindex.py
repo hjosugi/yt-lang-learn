@@ -254,7 +254,10 @@ def condition(store, query: str) -> str:
 
     The caller holds the store's lock until the statement is done: the hits are in a shared table.
     """
-    if query and any(c.isascii() and c.isalpha() for c in query):
+    if "'" in query:
+        line = "instr(ytll_fold(u.text),?2)"
+        cue = "(instr(ytll_fold(c.text),?2) OR instr(ytll_fold(c.tr),?2))"
+    elif query and any(c.isascii() and c.isalpha() for c in query):
         line = "u.text LIKE ?1 ESCAPE '\\'"
         cue = "(c.text LIKE ?1 ESCAPE '\\' OR c.tr LIKE ?1 ESCAPE '\\')"
     else:  # nothing to fold, and this is several times faster

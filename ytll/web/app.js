@@ -732,8 +732,9 @@ async function showSettings() {
   }
   adjustAsr()
   main.replaceChildren(el("h1", {}, "設定"), form)
-  if (["#settings/translation", "#settings/storage"].includes(location.hash)) {
-    const target = location.hash === "#settings/storage" ? destinations : translation
+  if (["#settings/translation", "#settings/storage", "#settings/history"].includes(location.hash)) {
+    const target = location.hash === "#settings/storage" ? destinations
+      : location.hash === "#settings/history" ? historyControls.closest("fieldset") : translation
     target.tabIndex = -1
     target.focus({ preventScroll: true })
     target.scrollIntoView({ block: "start", behavior: "instant" })
@@ -756,10 +757,10 @@ async function open() {
   page = new AbortController()
   const active = page
   stopSound()
-  const route = location.hash.match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
+  const route = location.hash.split("?")[0].match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = ["#settings/translation", "#settings/usage", "#settings/storage"].includes(location.hash) ? "settings" : video
+  const name = ["#settings/translation", "#settings/usage", "#settings/storage", "#settings/history"].includes(location.hash) ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)
@@ -804,8 +805,8 @@ help.onclick = () => {
   const keys = [
     ["Space / K", "再生・一時停止"],
     ["R", "区間の最初から再生"],
-    ["L", "リピートの切り替え"],
-    ["S", "0.8× と 1× を切り替え"],
+    ["L", "リピートの切り替え（端末の音声）"],
+    ["S", "0.8× と 1× を切り替え（端末の音声）"],
     ["←  →", "前後の区間を再生"],
     ["↑  ↓", "前後の単語から再生"],
     ["/", "動画・字幕を検索"],

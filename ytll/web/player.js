@@ -2,6 +2,9 @@
 import { action, clock, el, link, say, watch } from "./app.js"
 
 const paths = {
+  refresh: "M20 4v6h-6M20 10a8.5 8.5 0 1 0 0 5",
+  bookmark: "M6 4h12v17l-6-4-6 4z",
+  check: "M4 12l5 5L20 6",
   folder: "M2 7V5a1 1 0 0 1 1-1h6l2 3h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 10h20",
   back: "M5 5v14m14-14L8 12l11 7z",
   forward: "M19 5v14M5 5l11 7-11 7z",
@@ -324,6 +327,7 @@ export function passagePlayer(scene, offline, options) {
     dispose: () => player.dispose(),
     position: () => player.position(),
     startOver: (normal) => player.startOver(normal),
+    toggle() { player.toggle() },
     fromWord(ms) {
       mount(false)
       return player.fromWord(ms)
@@ -342,13 +346,15 @@ export function transport(
     prefs = {},
     staged = false,
     navigation,
+    onPlaying,
+    inlinePreview = false,
     onDispose,
   } = {},
 ) {
   if (!scene.video_id) return null
   const { start, end } = interval(scene, exact)
   const title = clock(scene.start) + " – " + clock(scene.end)
-  const external = link(watch(scene.video_id, start), "YouTube で開く")
+  const external = link(watch(scene.video_id, start), "YouTube で " + clock(start) + " から開く ↗")
   const container = el("div.transport")
   const range = el("time.timecode", { title: "動画内の再生範囲" }, timeOf(start) + " – " + timeOf(end))
   let frame = 0,
@@ -392,7 +398,11 @@ export function transport(
     "リピート",
   )
   const restart = tool("replay", "最初から再生", () => startOver())
+  restart.append("最初から")
   const source = el("div.media-host")
+  const closeEmbed = el("button.btn.btn-outline-secondary.btn-sm", {
+    type: "button", hidden: true, onclick: () => { stop(); go.focus() },
+  }, "埋め込みを閉じる")
   let currentUrl = null
   function releaseUrl() {
     if (currentUrl) URL.revokeObjectURL(currentUrl)
@@ -417,16 +427,18 @@ export function transport(
     if (!audio.paused) frame = requestAnimationFrame(animate)
   }
   function symbol(playing) {
-    const text = playing ? "一時停止" : offline ? "再生" : "YouTube で再生"
+    if (!offline) return
+    const text = playing ? "一時停止" : "再生"
     go.title = text
     go.setAttribute("aria-label", text)
     go.replaceChildren(icon(playing ? "pause" : "play"))
-    if (!offline && !navigation) go.append("再生")
+    onPlaying?.(playing)
   }
   function stop() {
     cancelAnimationFrame(frame)
     audio.pause()
     source.replaceChildren()
+    closeEmbed.hidden = true
     if (!staged) tick(-1)
     symbol(false)
     if (!container.isConnected) releaseUrl()
@@ -477,6 +489,8 @@ export function transport(
             title: "YouTube " + title,
           }),
         )
+        // Presence of the iframe is observable, its playback state is not.
+        closeEmbed.hidden = false
         return
       }
       go.disabled = true
@@ -509,6 +523,10 @@ export function transport(
   const controls = {
     node: container,
     startOver,
+    toggle() {
+      if (go.disabled) return
+      return audio.paused ? play() : audio.pause()
+    },
     play,
     stop,
     dispose,
@@ -525,7 +543,7 @@ export function transport(
       return true
     },
   }
-  go.onclick = () => (audio.paused ? play() : audio.pause())
+  go.onclick = controls.toggle
   if (offline) {
     slider.oninput = () => {
       if (audio.src) {
@@ -546,6 +564,7 @@ export function transport(
       animate()
     }
     audio.onpause = () => {
+      if (destroyed) return
       cancelAnimationFrame(frame)
       symbol(false)
     }
@@ -592,11 +611,14 @@ export function transport(
       })
   } else {
     if (navigation) {
-      container.append(navigation(go), source, el("div.transport-tools", {}, range, external))
+      container.append(navigation(go), source, el("div.transport-tools", {}, range, closeEmbed, external))
+    } else if (inlinePreview) {
+      // The phrase row already owns both play and close.
+      container.append(el("div.transport-tools", {}, range, external), source)
     } else {
       go.append("再生")
       go.classList.add("online")
-      container.append(el("div.transport-tools", {}, go, range, external), source)
+      container.append(el("div.transport-tools", {}, go, range, closeEmbed, external), source)
     }
   }
   container.controller = controls

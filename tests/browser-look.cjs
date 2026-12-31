@@ -165,7 +165,7 @@ async function run() {
     headless: true,
     channel: "chromium",
     ...(process.env.YTLL_CHROME ? { executablePath: process.env.YTLL_CHROME } : {}),
-    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
+    args: ["--mute-audio", "--disable-extensions-except=" + extension, "--load-extension=" + extension],
     viewport: { width: 1280, height: 820 },
     locale: "ja-JP",
   })
@@ -269,7 +269,12 @@ async function run() {
     await tab.locator("#ytll-overlay .fold").click()
     await tab.locator("#ytll-overlay .unfold").waitFor()
     assert.equal(await tab.locator("#ytll-overlay .cue").count(), 0)
+    await tab.evaluate(() => document.querySelector("#movie_player").classList.add("ytp-autohide"))
+    const restore = tab.locator("#ytll-overlay .unfold")
+    assert.equal(await restore.textContent(), "字幕を開く")
+    assert.equal(await restore.evaluate((b) => getComputedStyle(b).opacity), "1")
     await screen(tab, "folded")
+    await tab.evaluate(() => document.querySelector("#movie_player").classList.remove("ytp-autohide"))
     await tab.locator("#ytll-overlay .unfold").click()
     await tab.locator("#ytll-overlay .cue").first().waitFor()
     await save({ x: 50, bottom: 9 })
@@ -377,6 +382,25 @@ async function run() {
     await tab.locator("#ytll-overlay .notice").filter({ hasText: "保存済み" }).waitFor()
     await tab.locator("#ytll-overlay .tool.listen").click()
     await tab.locator("#ytll-overlay .notice").filter({ hasText: "今日の聞き取り" }).waitFor()
+    await tab.locator("#ytll-overlay .tool.listen", { hasText: "聞き取り記録済" }).waitFor()
+    await tab.setViewportSize({ width: 320, height: 820 })
+    await save({ count: 1, advance: "page", bottom: 89, x: 95 })
+    await at(2000)
+    await tab.locator("#ytll-overlay .cue", { hasText: "No." }).hover()
+    await tab.locator("#ytll-overlay .tool.listen", { hasText: "聞き取り記録済" }).click()
+    const notice = tab.locator("#ytll-overlay .notice")
+    await notice.filter({ hasText: "記録済み" }).waitFor({ state: "attached" })
+    const bounds = await notice.boundingBox()
+    if (bounds) {
+      for (const part of [" .cue", " .tools"]) {
+        const other = await tab.locator("#ytll-overlay" + part).first().boundingBox()
+        assert.ok(bounds.y + bounds.height <= other.y || other.y + other.height <= bounds.y)
+      }
+    }
+    await tab.locator("#ytll-overlay .tool.bookmark", { hasText: "フレーズ保存済" }).waitFor()
+    await screen(tab, "recorded-320")
+    await save({ x: 50, bottom: 9 })
+    await tab.setViewportSize({ width: 1280, height: 820 })
     await save({ count: 1, advance: "page" })
     await at(2000)
     await frame.locator("li[aria-current] p", { hasText: "No." }).waitFor()

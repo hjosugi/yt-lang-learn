@@ -34,13 +34,12 @@ nav { padding: var(--space-3); border-top: 1px solid var(--line); }
 @container popup (width < 30rem) { .pair { grid-template-columns: minmax(0, 1fr); } }
 @container popup (width < 24rem) {
   header { position: static; }
-  .switch { column-gap: var(--space-1); justify-content: space-between; }
+  .switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-1); }
   dl { grid-template-columns: minmax(0, 1fr); }
   dd { margin-bottom: var(--space-2); }
 }
 @container popup (width < 18rem) {
   header, section { padding-inline: var(--space-2); }
-  .switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .switch button { padding-inline: 0; }
   .field { column-gap: var(--space-1); }
 }

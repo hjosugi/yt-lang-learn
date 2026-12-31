@@ -281,5 +281,5 @@ const YtllDock = (() => {
     return place === "left" && innerWidth < NARROW && !document.fullscreenElement ? root : null
   }
 
-  return { show, remove, belowPlayer }
+  return { show, remove, belowPlayer, narrow: () => innerWidth < NARROW }
 })()

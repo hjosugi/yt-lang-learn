@@ -87,6 +87,7 @@ async function refresh() {
   capturing = Boolean(capture?.value)
   $("audio").hidden = !capturing && !ytllNeedsAudio(state)
   $("locations").hidden = $("video-actions").hidden = !state?.hasVideo
+  document.querySelector('[data-list="left"]').textContent = state?.listBelow ? "動画の下" : "動画の横"
   $("recording").textContent = capturing ? "音声取り込み中" : state?.live ? "ライブ字幕" : "音声から字幕を作る"
   $("recording").classList.toggle("active", capturing)
   $("capture").textContent = capturing ? "取り込みを停止" : "このタブの音声を取り込む"

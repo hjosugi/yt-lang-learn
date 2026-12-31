@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from ytll.db import Store
+from ytll.db import Store, now
 from ytll.engine import Engine
 from ytll.server import EXTENSION, App, Server
 
@@ -111,8 +111,6 @@ def test_a_phrase_goes_through_review(port):
 
 
 def test_new_history_protocol_and_offline_import(port):
-    from ytll.db import now
-
     t = now()
     sample = dict(
         session="example-text-1",
@@ -207,8 +205,6 @@ def test_watch_ack_and_partial_caption_interval(port, monkeypatch):
 
 def test_phrase_page_is_bounded_searchable_and_keeps_due_dates(port):
     from urllib.parse import quote
-
-    from ytll.db import now
 
     base = "/api/phrases"
     path = base + "?view=page"
@@ -411,6 +407,12 @@ def test_older_bookmarks_and_status_survive_changing_tabs(port):
     assert panel["items"][-1]["text"] == "phrase 0"
     marks = call(port, "GET", "/api/phrases?view=marks&video=" + VIDEO)[1]
     assert {row["start"]: row["source"] for row in marks} == {i: f"phrase {i}" for i in range(260)}
+    mark = call(port, "POST", path + "/miss", {"pos": 5000, "end": 8000})[1]
+    overlay = "/api/phrases?view=marks&include=misses&video=" + VIDEO
+    assert call(port, "GET", overlay)[1] == {"phrases": marks, "misses": [5000]}
+    with closing(Store()) as db:
+        db.run("INSERT INTO resolved_misses VALUES(?,?)", mark["id"], now())
+    assert call(port, "GET", overlay)[1]["misses"] == []
     call(port, "POST", path + "/retry", {})
     assert call(port, "GET", path + "/practice?view=read")[1]["caption_job"]["state"] == "waiting"
     call(port, "POST", path + "/cancel", {"mode": "captions"})

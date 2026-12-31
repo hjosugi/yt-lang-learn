@@ -192,7 +192,7 @@ class Store:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.create_function("ytll_lang", 1, base_lang, deterministic=True)
-        self._db.create_function("ytll_fold", 1, str.casefold, deterministic=True)
+        self._db.create_function("ytll_fold", 1, textindex.fold, deterministic=True)
         self._db.create_function("ytll_rank", 1, quality.rank, deterministic=True)
         self._db.create_function("ytll_file", 1, lambda path: bool(path and Path(path).is_file()))
         self._db.execute("PRAGMA busy_timeout=10000")
@@ -570,7 +570,10 @@ class Store:
         }
         if scope not in filters or order not in ordering or storage not in files:
             raise ValueError("履歴の表示条件を確認してください")
-        like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        folded = textindex.fold(query)
+        if "'" in folded:
+            query = folded
+        like = "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._lock:  # the table of hits belongs to this one search
             textindex.recount(self)
             said = textindex.condition(self, query)
@@ -590,9 +593,9 @@ class Store:
                     LEFT JOIN library l ON l.video_id=v.id LEFT JOIN media ON media.video_id=v.id
                     WHERE (w.video_id IS NOT NULL OR l.video_id IS NOT NULL) AND ({filters[scope]})
                       AND ({files[storage]}) AND ({misses if missed else "1"})
-                      AND (?2='' OR v.title LIKE ?1 ESCAPE '\\' OR v.channel LIKE ?1 ESCAPE '\\'
+                      AND (?2='' OR ytll_fold(v.title) LIKE ?1 ESCAPE '\\' OR ytll_fold(v.channel) LIKE ?1 ESCAPE '\\'
                         OR {said}
-                        OR EXISTS(SELECT 1 FROM phrases p WHERE p.video_id=v.id AND (p.text LIKE ?1 ESCAPE '\\' OR p.tr LIKE ?1 ESCAPE '\\')))
+                        OR EXISTS(SELECT 1 FROM phrases p WHERE p.video_id=v.id AND (ytll_fold(p.text) LIKE ?1 ESCAPE '\\' OR ytll_fold(p.tr) LIKE ?1 ESCAPE '\\')))
                     ORDER BY {ordering[order]} LIMIT ?3 OFFSET ?4
                 )
                 SELECT s.*,
@@ -665,7 +668,7 @@ class Store:
                 " WHERE instr(ytll_fold(p.text||char(10)||p.tr||char(10)||p.note||char(10)||p.context"
                 "||char(10)||ifnull(v.title,'')),?)>0"
             )
-            args.append(query.casefold())
+            args.append(textindex.fold(query))
         counts = self.row(
             "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE learning) AS learning,"
             " COUNT(*) FILTER (WHERE learning AND due_at<=?) AS due,"

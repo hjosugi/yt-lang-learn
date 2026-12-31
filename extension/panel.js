@@ -307,7 +307,7 @@ async function loadMarks() {
   try {
     const saved = await ytllApi("/api/phrases?view=marks&video=" + videoId)
     if (request !== marksRequest || !videoId) return
-    marks = new Set(saved.map((item) => item.start + "\n" + item.source))
+    marks = new Set(saved.filter((item) => item.learning !== 0).map((item) => item.start + "\n" + item.source))
     for (const row of rows) row.markSaved()
   } catch {
     // A missing list of bookmarks shouldn't interrupt playback.
@@ -317,12 +317,16 @@ async function loadMarks() {
 let phraseRequest = 0
 async function showPhrases(offset = 0) {
   const request = ++phraseRequest
-  const all = document.querySelector("[name=range]:checked").value === "all"
+  const here = document.querySelector("[name=range][value=video]")
+  if (!videoId) document.querySelector("[name=range][value=all]").checked = true
+  else if (here.disabled) here.checked = true
+  here.disabled = !videoId
+  const all = !here.checked
   const list = $("phrase-list")
   try {
     const params = new URLSearchParams({ view: "panel", offset })
     if (!all && videoId) params.set("video", videoId)
-    const page = all || videoId ? await ytllApi("/api/phrases?" + params) : { items: [], count: 0, size: 50 }
+    const page = await ytllApi("/api/phrases?" + params)
     if (request !== phraseRequest) return
     say("")
     $("phrase-pager").hidden = page.count <= page.size

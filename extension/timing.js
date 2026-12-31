@@ -5,7 +5,8 @@
 const YtllTime = (() => {
   function paint(root, text, words = [], emphasis = "") {
     const chars = Array.from(text)
-    const from = emphasis ? text.toLowerCase().indexOf(emphasis.toLowerCase()) : -1
+    const fold = (value) => value.toLowerCase().replace(/[‘’]/g, "'")
+    const from = emphasis ? fold(text).indexOf(fold(emphasis)) : -1
     const start = from < 0 ? -1 : Array.from(text.slice(0, from)).length
     const end = start < 0 ? -1 : start + Array.from(emphasis).length
     const pieces = document.createDocumentFragment()

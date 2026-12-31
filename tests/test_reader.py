@@ -2,7 +2,7 @@
 
 import pytest
 
-from ytll import reader, timing
+from ytll import reader, textindex, timing
 from ytll.db import Store
 from ytll.text import Unit, Word
 
@@ -205,3 +205,14 @@ def test_typed_seconds_match_displayed_labels_but_links_are_precise(store):
     assert exact["rows"][exact["index"]]["start"] == 2000
     typed = page(store, at=9000, whole_second=True)
     assert typed["rows"][typed["index"]]["start"] == 9300
+
+
+@pytest.mark.parametrize(("line", "query"), [("Let’s go.", "let's go"), ("Let's go.", "LET’S GO")])
+def test_find_spoken_contractions_with_either_apostrophe(store, line, query):
+    store.add_units(VID, [Unit(0, 1800, line)])
+    assert page(store, query=query)["rows"][0]["text"] == line
+    assert store.history(query)[0]["id"] == VID
+    textindex.refresh(store)
+    assert store.history(query)[0]["id"] == VID
+    store.save_phrase(VID, 0, 1800, line, "行こう")
+    assert store.phrase_page("learning", query, 0)["items"][0]["text"] == line

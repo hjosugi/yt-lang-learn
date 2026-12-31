@@ -26,7 +26,7 @@ function ytllWatchServer(probe, report = () => {}) {
     }
     label.title = connected ? "このPCの ytll " + result.version : "このPCの ytll から応答がありません"
     pending = retry.disabled = false
-    retry.textContent = "再確認"
+    retry.textContent = "接続を再確認"
     if (!document.hidden) timer = setTimeout(check, connected ? 10000 : 3000)
     report(connected ? result : null)
   }

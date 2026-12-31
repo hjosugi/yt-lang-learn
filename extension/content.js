@@ -31,6 +31,9 @@
   let shown = ""
   let offline = false
   let wordClock = null
+  let savedPhrases = new Set()
+  let listeningMarks = new Set()
+  let marksRequest = 0
   let notice = { text: "", until: 0 }
   let ready = false // the settings were read
 
@@ -75,7 +78,7 @@
     .band { position: absolute; inset: auto 0 0; background: var(--box-solid); }
     .fixed .stack { inset: 0; margin: auto; align-content: safe center; overflow-y: auto; pointer-events: auto; }
     .fixed .tools { position: absolute; right: 0; bottom: var(--band-room); z-index: 1; margin: 0; padding: 0; }
-    :host(.inline) .fixed .tools { bottom: 0; }
+    :host(.inline) .fixed .tools { bottom: 100%; }
     .fixed .stack:hover ~ .tools, .fixed .tools:hover { opacity: 1; }
     .fixed .move, .fixed .fold { display: none; }
     .fixed .stack { width: 100%; }
@@ -86,11 +89,18 @@
     .stack:hover .tools, .tools:focus-within, .stack.moving .tools { opacity: 1; }
     .tool { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid #8c8c8c;
       border-radius: 6px; background: #0f0f0f; color: #f1f1f1; cursor: pointer; }
+    .tools { justify-content: center; max-width: 100%; flex-wrap: wrap; align-items:center; }
+    .tools .bookmark, .tools .listen { display:flex; align-items:center; justify-content:center; gap:4px;
+      width:auto; min-height:36px; height:auto; padding:4px 8px; font:600 14px/1.4 Roboto, "Noto Sans CJK JP", sans-serif; }
+    .compact .tools .bookmark, .compact .tools .listen { padding-inline:4px; }
+    .compact .tools .bookmark svg, .compact .tools .listen svg { display:none; }
+    .tools .bookmark span, .tools .listen span { min-width: 7em; }
+    .bookmark.saved svg { fill:currentColor; }
     .tool:hover { background: #3d3d3d; }
     .tool:focus-visible { outline: 2px solid #ff8a80; outline-offset: 2px; }
     .move { cursor: move; touch-action: none; }
-    .unfold { position: absolute; pointer-events: auto; transform: translateX(-50%); opacity: 0; }
-    .awake .unfold, .unfold:focus-visible { opacity: 1; }
+    .unfold { display:flex; align-items:center; gap:4px; position:absolute; width:auto; padding-inline:8px;
+      pointer-events:auto; transform:translateX(-50%); font:600 14px/1.4 Roboto,"Noto Sans CJK JP",sans-serif; }
     .notice { position: absolute; top: 12px; left: 12px; max-width: 70%; padding: 6px 12px; border-radius: 4px;
       background: rgb(8 8 8 / .9); color: #fff; }
     [hidden] { display: none !important; }`
@@ -161,11 +171,19 @@
     fold.className = "tool fold"
     const bookmark = ytllIconButton("フレーズに保存（Alt + Shift + P）", "bookmark")
     const listen = ytllIconButton("今日の聞き取りに残す（Alt + M）", "listen")
+    const label = document.createElement("span")
+    label.textContent = "フレーズに保存"
+    bookmark.append(label)
+    const listenLabel = document.createElement("span")
+    listenLabel.textContent = "聞き取りに残す"
+    listen.append(listenLabel)
     bookmark.className = "tool bookmark"
     listen.className = "tool listen"
     bookmark.addEventListener("mousedown", (event) => event.preventDefault())
     // Keep the line the viewer pointed at while the clock advances under the buttons.
     const target = () => ui.pointed ?? ui.currentCue
+    stack.addEventListener("pointerenter", loadMarks)
+    tools.addEventListener("focusin", loadMarks)
     bookmark.addEventListener("click", () => savePhrase(target()))
     listen.addEventListener("click", () => markMiss(target()))
     frame.addEventListener("pointerleave", () => {
@@ -178,6 +196,7 @@
     tools.append(bookmark, listen, move, fold)
     const unfold = ytllIconButton("字幕を開く", "subtitles")
     unfold.className = "tool unfold"
+    unfold.append("字幕を開く")
     movable(move)
     fold.addEventListener("click", () => ytllSave({ folded: true }))
     unfold.addEventListener("click", () => ytllSave({ folded: false }))
@@ -200,7 +219,7 @@
       seek(Number(word.dataset.start) - 80, true)
     })
     host.append(root)
-    ui = { host, root, frame, stack, tools, unfold, message, band }
+    ui = { host, root, frame, stack, tools, unfold, message, band, bookmark, label, listen, listenLabel }
     shown = ""
     return true
   }
@@ -269,8 +288,40 @@
   function draw() {
     if (!ui) return
     const now = Date.now()
-    ui.message.hidden = !(notice.text && now < notice.until)
-    if (!ui.message.hidden && ui.message.textContent !== notice.text) ui.message.textContent = notice.text
+    layout()
+    const message = ui.message
+    message.hidden = !(notice.text && now < notice.until)
+    const marked = listeningMarks.has((ui.pointed ?? ui.currentCue)?.start)
+    const label = marked ? "聞き取り記録済" : "聞き取りに残す"
+    if (ui.listenLabel.textContent !== label) {
+      ui.listenLabel.textContent = label
+      ui.listen.title = (marked ? "今日の聞き取りに記録済み" : "今日の聞き取りに残す") + "（Alt + M）"
+      ui.listen.setAttribute("aria-label", ui.listen.title)
+    }
+    if (message.hidden) return
+    if (message.textContent !== notice.text) message.textContent = notice.text
+    if (ui.tools.hidden) {
+      message.style.top = "12px"
+      return
+    }
+    const rect = ui.root.getBoundingClientRect()
+    const tools = ui.tools.getBoundingClientRect()
+    const stack = ui.stack.getBoundingClientRect()
+    const above = Math.min(tools.top, stack.top) - rect.top
+    const below = Math.max(tools.bottom, stack.bottom) - rect.top
+    // Prefer the free side of the caption block. If neither side fits on a
+    // very short player, the button itself shows the result of a save.
+    const height = message.offsetHeight
+    const top = above >= height + 8 ? Math.min(12, above - height - 4) : below + 4
+    if (top + height > rect.height && notice.onButton && ui.tools.matches(":hover, :focus-within")) {
+      message.hidden = true
+    } else {
+      const y = top + height <= rect.height ? top : Math.max(0, tools.bottom - rect.top + 4)
+      if (message.style.top !== y + "px") message.style.top = y + "px"
+    }
+  }
+
+  function layout() {
     const host = ui.host
     const late = live || recording
     const failed = video?.error || host.classList.contains("ytp-error") ||
@@ -286,6 +337,8 @@
     // menu stays above them.
     const height = host.clientHeight || 360
     const width = host.clientWidth || 640
+    ui.frame.classList.toggle("compact", width < 400)
+    updateBookmark()
     const fixed = enabled && settings.placement === "below" && !settings.folded
     // On a phone-sized player, squeezing two languages and controls into
     // the frame leaves barely any picture. Use the list's space below it.
@@ -293,7 +346,6 @@
     const menu = host.querySelector(".ytp-settings-menu")
     const layer = inline ? "auto" : menu && menu.style.display !== "none" && menu.offsetHeight ? "40" : "2147483647"
     if (ui.root.style.zIndex !== layer) ui.root.style.zIndex = layer
-    ui.frame.classList.toggle("awake", !host.classList.contains("ytp-autohide"))
     ui.unfold.hidden = !(able && settings.folded && groups.length)
     // Keep YouTube's own captions when we have no line to offer, including while offline.
     const covered = found.length > 0 || Boolean(replay)
@@ -326,8 +378,8 @@
     }
     const bandSize = Math.min(limit, ui.bandSize)
     reserveBand(height, fixed, floor, bandSize, inline)
-    ui.unfold.style.left = `${Math.min(88, Math.max(12, settings.x))}%`
-    ui.unfold.style.bottom = `${Math.max((height * settings.bottom) / 100, floor + 8)}px`
+    ui.unfold.style.left = `clamp(64px, ${settings.x}%, 100% - 64px)`
+    ui.unfold.style.bottom = `${Math.min(height - 40, Math.max((height * settings.bottom) / 100, floor + 8))}px`
     ui.stack.classList.toggle("placed", active.length > 0)
     ui.tools.hidden = !active.length
     if (!active.length) {
@@ -393,14 +445,14 @@
     // Keep the current utterance readable at both high zoom and high placement.
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
-    const room = Math.max(0, height * 0.98 - floor - 8)
+    const room = Math.max(0, height * 0.98 - floor - 8 - extra)
     while (!paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
     if (ui.stack.offsetHeight - extra > room) {
-      ui.stack.style.maxHeight = room + "px"
+      ui.stack.style.maxHeight = (room + extra) + "px"
       ui.stack.style.overflowY = "auto"
     }
-    const top = height - (ui.stack.offsetHeight - extra) - height * 0.02
-    const bottom = Math.max((height * settings.bottom) / 100, floor + 8)
+    const top = height - ui.stack.offsetHeight - height * 0.02
+    const bottom = Math.min(height - 40, Math.max((height * settings.bottom) / 100, floor + 8))
     ui.stack.style.bottom = Math.min(bottom, Math.max(0, top)) + "px"
     const half = ui.stack.offsetWidth / 2
     const middle = Math.min(width - half - 8, Math.max(half + 8, (width * settings.x) / 100))
@@ -408,8 +460,8 @@
     wordClock(video.currentTime * 1000)
   }
 
-  function say(text, seconds = 4) {
-    notice = { text, until: Date.now() + seconds * 1000 }
+  function say(text, seconds = 4, onButton = false) {
+    notice = { text, until: Date.now() + seconds * 1000, onButton }
   }
 
   // ---- talking to the server ------------------------------------------------------------
@@ -499,6 +551,45 @@
 
   // ---- phrases, moving between subtitles ----------------------------------------------------
 
+  function phraseKey(phrase) {
+    return phrase.start + "\n" + Array.from(phrase.text.trim().replace(/\s+/g, " ")).slice(0, 500).join("")
+  }
+
+  function updateBookmark() {
+    const cue = ui?.pointed ?? ui?.currentCue
+    if (!cue) return
+    const selection = ui.root.shadowRoot.getSelection?.() || getSelection()
+    const source = selection?.isCollapsed ? null : selection?.anchorNode?.parentElement?.closest(".source")
+    if (!source && ui.lastMarkCue === cue && ui.lastMarks === savedPhrases) return
+    ui.lastMarkCue = source ? null : cue
+    ui.lastMarks = savedPhrases
+    const phrase = ytllPhrase(videoId, cue, ui.stack.contains(source) ? source : null, selection)
+    const saved = savedPhrases.has(phraseKey(phrase))
+    const excerpt = phrase.text !== cue.text
+    const label = saved ? (excerpt ? "選択範囲保存済" : "フレーズ保存済")
+      : excerpt ? "選択範囲を保存" : "フレーズに保存"
+    if (ui.label.textContent === label) return
+    ui.label.textContent = label
+    ui.bookmark.classList.toggle("saved", saved)
+    ui.bookmark.title = label + "（Alt + Shift + P）"
+    ui.bookmark.setAttribute("aria-label", ui.bookmark.title)
+  }
+
+  async function loadMarks() {
+    if (!videoId) return
+    const request = ++marksRequest
+    try {
+      const result = await ytllApi("/api/phrases?view=marks&include=misses&video=" + videoId)
+      if (request !== marksRequest) return
+      const marks = result.phrases ?? result
+      listeningMarks = new Set(result.misses)
+      savedPhrases = new Set(marks.filter((item) => item.learning).map(phraseKey))
+      updateBookmark()
+    } catch {
+      // Offline playback should not depend on bookmark status.
+    }
+  }
+
   async function savePhrase(pointed) {
     if (!video) return
     const selection = ui?.root.shadowRoot.getSelection?.() || getSelection()
@@ -509,9 +600,15 @@
     const phrase = ytllPhrase(videoId, cue, source, selection)
     try {
       const saved = await ytllApi("/api/phrases", phrase)
+      if (phrase.video_id !== videoId) return
+      marksRequest++
+      savedPhrases.add(phraseKey(phrase))
+      if (ui) ui.lastMarkCue = null
+      updateBookmark()
       const excerpt = Array.from(phrase.text)
       const text = excerpt.slice(0, 28).join("") + (excerpt.length > 28 ? "…" : "")
-      say((saved.new ? "「フレーズ」に保存しました　" : "保存済み　") + text)
+      const done = saved.new ? "フレーズに保存しました" : "保存済み"
+      say(ui?.host.clientWidth < 400 ? done : done + "　" + text, 4, Boolean(pointed))
       chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
       say(error.message)
@@ -544,12 +641,18 @@
     if (!videoId || !video || inAd()) return
     const cue = pointed ?? ui?.currentCue
     const pos = cue?.start ?? Math.round(video.currentTime * 1000)
+    const id = videoId
     try {
-      const result = await ytllApi(`/api/videos/${videoId}/miss`, { pos, end: cue?.end })
-      say(
-        ytllClock(pos) +
-          (result.queued ? "　復習用に端末へ一時保存しました" : "　「今日の聞き取り」に残しました"),
-      )
+      const result = await ytllApi(`/api/videos/${id}/miss`, { pos, end: cue?.end })
+      if (id !== videoId) return
+      const marked = listeningMarks.has(pos)
+      if (!result.queued) {
+        marksRequest++
+        listeningMarks.add(pos)
+      }
+      const done = result.queued ? "復習用に端末へ一時保存しました"
+        : marked ? "今日の聞き取りに記録済みです" : "今日の聞き取りに残しました"
+      say(ui?.host.clientWidth < 400 ? done : ytllClock(pos) + "　" + done, 4, Boolean(pointed))
     } catch (error) {
       say(error.message)
     }
@@ -716,6 +819,9 @@
     advancing = false
     lastTick = 0
     videoId = id
+    marksRequest++
+    savedPhrases.clear()
+    listeningMarks.clear()
     rev = null
     captionKey = null
     lastClip = null
@@ -835,6 +941,7 @@
         title: videoId ? details().title : "",
         ms: position(),
         playerHeight: ui?.host.clientHeight,
+        listBelow: YtllDock.narrow(),
         ...(sendCues ? { captionKey, cues } : {}),
       })
     } else if (message.type === "miss") {
@@ -856,6 +963,7 @@
   }
 
   function onStorage(changes, area) {
+    if (area === "local" && changes.ytllUpdated && ui?.stack.matches(":hover")) loadMarks()
     if (area === "local" && changes.settings) {
       const next = ytllSettings(changes.settings.newValue)
       if (settings.advance !== next.advance || settings.length !== next.length || settings.count !== next.count) {

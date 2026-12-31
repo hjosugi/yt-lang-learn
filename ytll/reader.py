@@ -6,7 +6,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 
-from . import timing, turns
+from . import textindex, timing, turns
 from .text import SENTENCE_END, join_text
 
 SIZE = 7
@@ -61,7 +61,7 @@ def read_groups(cues, lang, target):
 
 
 def searchable(row):
-    return "\n".join(v["text"] + "\n" + v["tr"] for v in row.get("instances", [row])).casefold()
+    return textindex.fold("\n".join(v["text"] + "\n" + v["tr"] for v in row.get("instances", [row])))
 
 
 def _transcript(store, video, target, raw):
@@ -91,7 +91,7 @@ def window(store, video, target, *, query="", at=None, offset=None, raw=False, w
     if len(query) > 160:
         raise ValueError("字幕の検索は160文字以内です")
     count, source, folded = _transcript(store, video, target, raw)
-    key = query.casefold().strip()
+    key = textindex.fold(query).strip()
     if key:
         source = [row for row, text in zip(source, folded, strict=True) if key in text]
     if at is None:
@@ -112,7 +112,7 @@ def window(store, video, target, *, query="", at=None, offset=None, raw=False, w
             ix = _position(parts, at, whole_second) if index == chosen else 0
             if key:
                 ix = next(
-                    (j for j, v in enumerate(parts) if key in (v["text"] + "\n" + v["tr"]).casefold()), ix
+                    (j for j, v in enumerate(parts) if key in textindex.fold(v["text"] + "\n" + v["tr"])), ix
                 )
             row = dict(parts[ix])
             row.update(instances=[dict(v) for v in parts], occurrence=ix, group_start=c["start"])

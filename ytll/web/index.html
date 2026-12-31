@@ -23,10 +23,13 @@
       <a href="#settings">設定</a>
     </nav>
     <span id="server-state" role="status">接続確認中…</span>
-    <button class="key-help" aria-label="キーボード操作" type="button" title="キーボード操作 (?)">?</button>
+    <button class="key-help" aria-label="キーボード操作" type="button" title="キーボード操作 (?)"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
+      <rect x="1" y="5" width="22" height="14" rx="2"/>
+      <path d="M4 9h2m1 0h2m1 0h2m1 0h2m1 0h2m1 0h1M4 12h2m1 0h2m1 0h2m1 0h2m1 0h2m1 0h1M7 15h10"/>
+    </svg></button>
   </div>
   <div class="wrap bar" id="server-help" hidden>
-    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">再確認</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">接続を再確認</button>
     <details>
       <summary>サーバーの起動方法</summary>
       <p>このPCの端末で <code>systemctl --user start ytll.service</code> を実行します。</p>

@@ -423,7 +423,8 @@ class Handler(BaseHTTPRequestHandler):
             self.app.coach_lock.release()
 
     def grade_lesson(self) -> dict:
-        return {"recorded": muse.apply_scores(self.store, self._body().get("answers"))}
+        due = muse.record_scores(self.store, self._body().get("answers"))
+        return {"recorded": len(due), "due_at": due[0] if len(due) == 1 else None}
 
     def practice(self, video: str) -> dict:
         found = self._video(video)
@@ -668,11 +669,19 @@ class Handler(BaseHTTPRequestHandler):
                 timing.scene(self.store, item)
             return page
         if self.query.get("view") == "marks" and self.query.get("video"):
-            return self.store.rows(
-                "SELECT DISTINCT start, COALESCE(NULLIF(context,''),text) AS source "
+            marks = self.store.rows(
+                "SELECT start, text, learning, COALESCE(NULLIF(context,''),text) AS source "
                 "FROM phrases WHERE video_id=?",
                 self.query["video"],
             )
+            if self.query.get("include") == "misses":
+                pending = self.store.rows(
+                    "SELECT m.pos FROM misses m LEFT JOIN resolved_misses r ON r.miss_id=m.id "
+                    "WHERE m.video_id=? AND r.miss_id IS NULL",
+                    self.query["video"],
+                )
+                return {"phrases": marks, "misses": [row["pos"] for row in pending]}
+            return marks
         sql = "SELECT p.*, v.title FROM phrases p LEFT JOIN videos v ON v.id=p.video_id WHERE 1=1"
         args: list = []
         if self.query.get("video"):

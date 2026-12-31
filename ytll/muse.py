@@ -68,9 +68,14 @@ def packet(data: dict) -> str:
 
 
 def apply_scores(store: Store, answers: list) -> int:
+    return len(record_scores(store, answers))
+
+
+def record_scores(store: Store, answers: list) -> list[int]:
+    """Return the next review times for newly recorded answers only."""
     if not isinstance(answers, list) or not 1 <= len(answers) <= 10:
         raise ValueError("1～10 問分の結果を JSON 配列で指定してください")
-    added = 0
+    due = []
     with store.transaction():
         for answer in answers:
             if (
@@ -79,8 +84,10 @@ def apply_scores(store: Store, answers: list) -> int:
                 or not re.fullmatch("[0-9a-f]{20}", answer["key"])
             ):
                 raise ValueError("問題の key を確認してください")
-            added += int(score(store, answer["key"], answer.get("grade"))["recorded"])
-    return added
+            result = score(store, answer["key"], answer.get("grade"))
+            if result["recorded"]:
+                due.append(result["due_at"])
+    return due
 
 
 def question(store: Store, key: str) -> dict:

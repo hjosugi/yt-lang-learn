@@ -425,7 +425,14 @@ def video_lesson(store: Store, video_id: str, at: int | None = None) -> list[dic
         selected = store.cues(video_id, _target(store, video), at, at + 1)
         if selected and all(card["start"] != at for card in cards):
             cards.append(_card(video, selected[0]))
-    return [coach.attach(store, card) for card in cards]
+    # A keypress, an exact caption bookmark and a suggestion may all point
+    # to one clip. Prefer the requested mark, without deleting any records.
+    clips = {}
+    for card in cards:
+        key = card["start"], card["end"]
+        if key not in clips or (at is not None and card.get("at") == at):
+            clips[key] = card
+    return [coach.attach(store, card) for card in clips.values()]
 
 
 def _unresolved(store):
@@ -550,6 +557,9 @@ def lesson(store: Store) -> dict:
     if pending:
         # No grade or daily slot for a scene until its subtitle arrives.
         result["pending"] = {"video_id": pending["video_id"], "title": pending["title"], "at": pending["pos"]}
+        job = store.row("SELECT state FROM archive_jobs WHERE video_id=?", pending["video_id"])
+        if job and job["state"] in {"cancelled", "failed", "dismissed"}:
+            result["pending"]["state"] = job["state"]
     if done >= limit:
         latest = next((m for m in marks if m["ready"]), None)
         if latest:

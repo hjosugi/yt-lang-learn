@@ -1,5 +1,5 @@
 import { action, api, clock, el, modal, onPage, say } from "./app.js"
-import { compareScenes } from "./scenes.js"
+import { compareScenes, phraseButton } from "./scenes.js"
 import { icon, passagePlayer, preloadNext, selectedSpan, stopSound } from "./player.js"
 
 // Save a ratio rather than pixels so a narrower window still fits both panes.
@@ -127,8 +127,10 @@ function editTranslation(scene, target, refresh) {
 // Keep transport and selection separate from the page so only a single clip is decoded.
 export async function reader(root, video, offline, at) {
   const id = video.id
+  const fromHistory = new URLSearchParams(location.hash.split("?")[1]).get("q")?.slice(0, 160)
   const search = el("input.form-control", {
     type: "search",
+    value: fromHistory || "",
     maxLength: 160,
     placeholder: "原文・訳を検索",
     "aria-label": "字幕を絞り込む",
@@ -211,6 +213,7 @@ export async function reader(root, video, offline, at) {
       const ms = position.value.trim() ? parseClock(position.value) : (current?.scene.start ?? null)
       if (ms === null) throw new Error("分:秒 または 時:分:秒 で指定してください。")
       search.value = ""
+      searchOrigin = undefined
       const value = position.value.trim().normalize("NFKC")
       await load({ at: ms, precision: value && !value.includes(".") ? "second" : "exact" })
     },
@@ -230,24 +233,7 @@ export async function reader(root, video, offline, at) {
     return el("div.reader-controls", { role: "group", "aria-label": "区間の再生" },
       move("back", "前の区間", -1, at === 0), play, move("forward", "次の区間", 1, at + 1 >= page.count))
   }
-  const save = action(
-    "フレーズに保存",
-    async () => {
-      const scene = current.scene
-      const result = await api("/api/phrases", {
-        video_id: id,
-        lang: video.lang,
-        text: selection || scene.text,
-        tr: selection && selection !== scene.text ? "" : scene.tr,
-        start: scene.start,
-        end: scene.end,
-        context: scene.text,
-      })
-      say(result.new ? "フレーズに保存しました。" : "保存済みです。")
-    },
-    false,
-    true,
-  )
+  const save = phraseButton(null, true)
   const edit = action(
     "訳を編集",
     () => {
@@ -291,7 +277,12 @@ export async function reader(root, video, offline, at) {
     selectedText.textContent = selection
     selectedText.hidden = !selection
     compare.hidden = !selection || selection.length > 160
-    save.textContent = selection ? "選択範囲を保存" : "フレーズに保存"
+    const scene = current.scene
+    save.setPhrase({
+      video_id: id, lang: video.lang, start: scene.start, end: scene.end,
+      text: selection || scene.text, context: scene.text,
+      tr: selection && selection !== scene.text ? "" : scene.tr,
+    }, Boolean(selection))
     const notes = current?.scene.notes || []
     const saved = selection ? notes.find((n) => n.phrase === selection) : notes[0]
     showNote(saved)
@@ -346,7 +337,7 @@ export async function reader(root, video, offline, at) {
       if (play) {
         updateSelection("")
         if (seek !== null) current.transport.fromWord(seek)
-        else current.transport.startOver()
+        else current.transport.toggle()
       }
       return
     }
@@ -374,6 +365,11 @@ export async function reader(root, video, offline, at) {
     const controls = passagePlayer(scene, offline, {
       navigation,
       tick,
+      onPlaying: (playing) => {
+        const line = row.querySelector(".line-pick")
+        line.title = playing ? "この区間を一時停止" : "この区間を再生"
+        line.lastElementChild.replaceWith(icon(playing ? "pause" : "play"))
+      },
       warm: true,
       exact: true,
       prefs: preferences,
@@ -485,6 +481,11 @@ export async function reader(root, video, offline, at) {
     const query = new URLSearchParams({ q: search.value.trim(), mode: mode.value, ...params })
     const data = await api("/api/videos/" + id + "/reader?" + query)
     if (ticket !== generation || !root.isConnected) return
+    // A title, channel or saved phrase alone may have matched in history.
+    if (ticket === 1 && fromHistory && !data.count) {
+      search.value = ""
+      return load(params)
+    }
     current?.transport.dispose()
     current = null
     page = data
@@ -505,20 +506,27 @@ export async function reader(root, video, offline, at) {
         scrollToScene(current.row)
     } else list.append(el("li.empty", {}, search.value ? "一致する字幕はありません。" : "字幕は準備中です。"))
   }
+  let searchOrigin
+  function searchNearScene() {
+    searchOrigin ??= current?.scene.start ?? 0
+    const at = searchOrigin
+    if (!search.value.trim()) searchOrigin = undefined
+    return load({ at })
+  }
   search.oninput = () => {
     stopSound()
     generation++
     clearTimeout(timer)
     timer = setTimeout(
       () =>
-        load({ offset: 0 }).catch((e) => {
+        searchNearScene().catch((e) => {
           if (root.isConnected) say(e.message, true)
         }),
       220,
     )
   }
   search.onkeydown = (event) => {
-    if (event.key === "Enter" && !event.isComposing) load({ offset: 0 }).catch((e) => say(e.message, true))
+    if (event.key === "Enter" && !event.isComposing) searchNearScene().catch((e) => say(e.message, true))
   }
   position.onkeydown = (event) => {
     if (event.key === "Enter" && !event.isComposing) jump.click()
