@@ -31,6 +31,64 @@ function role(ai, provider) {
   return ai === provider ? "翻訳に設定中" : ""
 }
 
+function speechUsage(signal, direct = false) {
+  const area = el("section.stack.tight")
+  const duration = (seconds) => {
+    if (!seconds) return "0秒"
+    if (seconds < 1) return "1秒未満"
+    const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60
+    return (h ? h + "時間" : "") + (m ? m + "分" : "") + Math.floor(seconds % 60) + "秒"
+  }
+  const cost = (usd) => usd > 0 && usd < 0.0001 ? "0.0001米ドル未満" : Number(usd.toFixed(4)) + "米ドル"
+  const body = el("div.stack.tight")
+  const status = el("span.note", {role: "status"})
+  const refresh = action("使用量を更新", load, false, true)
+  area.append(el("div.bar.apart", {}, el(direct ? "h1" : "h2", {}, "音声認識の使用量"), el("div.bar", {}, status, refresh)), body)
+  const setup = el("summary", {}, "音声認識用の API キーを登録するには")
+  area.append(el("details", {}, setup,
+    el("p", {}, "このPCの端末で ", el("code", {}, "ytll openai-key"),
+      " を実行するとキーを登録・変更できます。登録記録と使用量の確認には ", el("code", {}, "ytll openai-key --status"),
+      " を使います。拡張メニューで「今回だけ」を選んで開始したときだけ、タブの音声を OpenAI に送ります。")))
+  let loading = false
+  async function load() {
+    if (loading || signal.aborted) return
+    loading = refresh.disabled = true
+    status.textContent = "使用量を確認中…"
+    try {
+      const {today, month, date, model, usd_per_minute, registered} = await api("/api/usage/speech")
+      if (signal.aborted) return
+      setup.textContent = registered ? "API キーの登録記録あり　確認・変更するには" : "音声認識用の API キーを登録するには"
+      const cell = (label, value) => el("td", {}, el("span.note", {}, label), el("span", {}, value))
+      const row = (name, show) => el("tr", {}, el("th", {scope:"row"}, name),
+        cell("今日", show(today)), cell("今月", show(month)))
+      const table = el("table.speech-usage", {"aria-label":"音声認識の使用量"},
+        el("thead", {}, el("tr", {}, ...["項目", "今日", "今月（今日を含む）"].map(label => el("th", {scope:"col"}, label)))),
+        el("tbody", {},
+          row("Whisper（このPC）", data => duration(data.local_seconds)),
+          row("OpenAI API（成功分）", data => duration(data.api_seconds)),
+          row("API 推定料金", data => cost(data.usd)),
+          row("API 成功", data => data.calls.toLocaleString("ja-JP") + "回"),
+          month.failed ? row("API 失敗", data => data.failed.toLocaleString("ja-JP") + "回") : null,
+          month.unconfirmed ? row("API 応答待ち・未確認", data => data.unconfirmed.toLocaleString("ja-JP") + "回（" + duration(data.pending_seconds) + "）") : null))
+      const stamp = new Date().toLocaleTimeString("ja-JP", {hour:"2-digit",minute:"2-digit",second:"2-digit"})
+      body.replaceChildren(table,
+        el("p.note", {}, date + " " + stamp + " 時点。このPCで記録を始めてからの処理時間です。再処理とテストを含みます。"),
+        el("p.note", {}, "このPCの Whisper は無料です。OpenAI の料金は " + model + " の成功分を音声1時間あたり " +
+          Number((usd_per_minute * 60).toFixed(4)) + "米ドルで概算しています（特典適用前）。",
+          month.unconfirmed ? "応答未確認分は課金が不明のため含みません。" : "", " ",
+          el("a", {href:"https://platform.openai.com/usage", target:"_blank", rel:"noreferrer"}, "OpenAI の使用量を開く")))
+      status.textContent = ""
+    } catch {
+      if (!signal.aborted) status.textContent = "使用量を取得できません。" + (body.childElementCount ? "前回の値を表示しています。" : "")
+    } finally {
+      loading = refresh.disabled = false
+    }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load() }, {signal})
+  load()
+  return area
+}
+
 export function planUsage(providers, ai, syncTranslator) {
   const { signal } = onPage()
   const direct = location.hash === "#settings/usage"
@@ -48,8 +106,10 @@ export function planUsage(providers, ai, syncTranslator) {
   }
   const section = direct
     ? el("section.usage.stack", {}, el("div.bar.apart", {},
-        el("h1", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
+        el("h2", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
     : el("fieldset.usage", {}, el("legend", {}, title), controls, results)
+  if (direct) section.prepend(speechUsage(signal, true))
+  else section.append(speechUsage(signal))
   let entries = []
   let expiry, lastCheck, draft, pending
   const warning = el("p.failed", { role: "status", hidden: true })
@@ -143,7 +203,7 @@ export function planUsage(providers, ai, syncTranslator) {
     const times = entries.map((entry) => entry.data?.checked_at).filter(Boolean)
     checked.textContent = times.length ? day(Math.max(...times)) + " 時点" : ""
     refresh.disabled = false
-    refresh.textContent = times.length ? "使用率を更新" : "もう一度確認"
+    refresh.textContent = times.length ? "使用率を更新" : entries.length ? "プランをもう一度確認" : "使用率を確認"
   }
 
   async function load() {

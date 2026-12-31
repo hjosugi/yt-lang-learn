@@ -11,6 +11,7 @@ dependencies = [
     "numpy>=2",
     "sentencepiece>=0.2.1",
     "ctranslate2>=4.5",
+    "httpx>=0.28",
     "mcp>=1.25,<2",
     "sherpa-onnx>=2",
 ]

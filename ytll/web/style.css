@@ -350,6 +350,18 @@ li[aria-current] > .line-pick .line-time,li[aria-current] > .line-pick .glyph { 
 /* A plan can have a different set of windows on each account. */
 .usage { container: usage / inline-size; max-width: 52rem; font-variant-numeric: tabular-nums; }
 .usage h1 { text-wrap: balance; }
+section.usage > .bar > h2 { font-size: var(--text-title); }
+.speech-usage { width: 100%; table-layout: fixed; overflow-wrap: anywhere; }
+.speech-usage :is(th,td) { text-align: end; padding-block: var(--space-1); border-bottom: 1px solid var(--line); }
+.speech-usage th:first-child { text-align: start; }
+.speech-usage td .note { display: none; }
+@container usage (width < 32rem) {
+  .speech-usage thead { display: none; }
+  .speech-usage tr { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: var(--space-2); border-bottom: 1px solid var(--line); }
+  .speech-usage :is(th,td) { padding: 0; border: none; }
+  .speech-usage td { display: flex; flex-wrap: wrap; gap: var(--space-1); justify-content: space-between; }
+  .speech-usage td .note { display: inline; }
+}
 .quota-results > section { border-top: 1px solid var(--line); padding-block-start: var(--space-3); }
 .quota-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr) 16rem; align-items: center; gap: var(--space-2) var(--space-3); }
 .quota-row .note { text-align: end; }

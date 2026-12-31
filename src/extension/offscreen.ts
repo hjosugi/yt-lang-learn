@@ -26,7 +26,7 @@ interface AudioPiece {
   quiet: number
 }
 
-type CaptureStart = { type: "start", videoId: string, tabId: number, streamId: string }
+type CaptureStart = { type: "start", videoId: string, tabId: number, streamId: string, session: string }
 type RecorderMessage = { to: "recorder" } & (
   | CaptureStart
   | { type: "player", videoId: string, player: Playback | null }
@@ -43,6 +43,7 @@ let listeningSince = 0
 let lastHeard = 0
 let sendFailed = false
 let lastSent = 0
+let session = ""
 let videoId: string | null = null
 let tabId: number | null = null
 let player: Playback | null = null
@@ -62,7 +63,7 @@ function send() {
     for (const sample of block) pcm[at++] = Math.max(-1, Math.min(1, sample)) * 32767
   }
   const query = `start=${Math.max(0, Math.round(done.start))}&rate=${done.rate}`
-  return deliver(videoId, query, pcm)
+  return deliver(videoId, query + (session ? "&session=" + session : ""), pcm)
 }
 
 // A short server interruption should not lose the utterance. Retries keep
@@ -117,6 +118,7 @@ function onBlock(block: Float32Array) {
 }
 
 async function start(message: CaptureStart) {
+  session = message.session
   videoId = message.videoId
   tabId = message.tabId
   // Chrome's tab capture constraint extends the standard getUserMedia options.
@@ -156,7 +158,7 @@ chrome.runtime.onMessage.addListener((message: RecorderMessage, sender, reply) =
       else if (now - Math.max(listeningSince, lastHeard) > 5000) {
         problem = true
         status = "音声が届いていません。動画のミュートや音量を確認してください。"
-      } else if (lastSent >= listeningSince) status = "このPCで音声を認識中です"
+      } else if (lastSent >= listeningSince) status = session ? "音声を処理中です" : "このPCで音声を認識中です"
       else status = "音声を取り込み中です"
     }
     reply({ status, problem })
@@ -165,6 +167,7 @@ chrome.runtime.onMessage.addListener((message: RecorderMessage, sender, reply) =
   if (message.to === "recorder" && message.type === "finish") {
     player = null
     recording = null
+    session = ""
     Promise.resolve(send()).then(
       () => reply({ value: true }),
       () => reply({ value: false }),
@@ -174,7 +177,7 @@ chrome.runtime.onMessage.addListener((message: RecorderMessage, sender, reply) =
   if (message.to === "recorder" && message.type === "start") {
     start(message).then(
       () => reply({ value: true }),
-      (error) => reply({ error: `音声を取り込めません: ${error.message}` }),
+      () => reply({ error: "音声を取り込めません。音声は送信していません。動画のタブを開き直してください。" }),
     )
     return true
   }

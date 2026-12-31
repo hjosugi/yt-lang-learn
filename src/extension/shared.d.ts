@@ -63,6 +63,7 @@ interface PlayingTab {
 }
 
 interface CaptureResponse {
+  useApi?: boolean
   value?: boolean
   problem?: boolean
   status?: string
@@ -78,6 +79,8 @@ type ServerSettings = {
 } & Partial<Record<`${Translator}_model`, string>>
 
 interface ServerDetails extends LocalServer {
+  speech_api: boolean
+  speech_hour_usd: number
   settings: ServerSettings
   translation_check: { at: number, provider: Translator } | null
   ai: string[]

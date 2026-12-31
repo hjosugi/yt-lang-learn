@@ -1601,6 +1601,7 @@ source = { editable = "." }
 dependencies = [
     { name = "ctranslate2" },
     { name = "faster-whisper" },
+    { name = "httpx" },
     { name = "mcp" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1619,6 +1620,7 @@ dev = [
 requires-dist = [
     { name = "ctranslate2", specifier = ">=4.5" },
     { name = "faster-whisper", specifier = ">=1.2" },
+    { name = "httpx", specifier = ">=0.28" },
     { name = "mcp", specifier = ">=1.25,<2" },
     { name = "numpy", specifier = ">=2" },
     { name = "sentencepiece", specifier = ">=0.2.1" },

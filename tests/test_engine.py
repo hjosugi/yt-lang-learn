@@ -619,7 +619,7 @@ def test_captured_audio_prioritises_the_live_edge_and_catches_up_without_loss(st
         engine.hear(VIDEO, n * 4000, 1.0, bytes([n]) * 128000)
     blocks = []
     while packet := engine._next_live():
-        vid, start, rate, pcm, epoch = packet
+        vid, start, rate, pcm, epoch, _ = packet
         assert vid == VIDEO and rate == 1 and epoch == 0 and len(pcm) <= 16 * 32000
         blocks.append((start, pcm))
     assert blocks[0][0] == 104000 and blocks[1][0] == 0 and len(blocks) == 8
@@ -634,7 +634,7 @@ def test_live_queue_keeps_seeks_silence_rates_and_language_boundaries(store, eng
     engine.hear(VIDEO, 11000, 1, b"\0" * 32000)
     packets = []
     while packet := engine._next_live():
-        _, start, rate, pcm, epoch = packet
+        _, start, rate, pcm, epoch, _ = packet
         packets.append((start, rate, len(pcm), epoch))
     assert sorted(packets) == [
         (1000, 1, 32000, 0),
@@ -655,3 +655,41 @@ def test_live_queue_warning_clears_on_recovery(store, engine):
     engine._pause = engine.stop.set
     engine._live_loop()
     assert not engine._audio and "backlog" not in engine.status[VIDEO]
+
+
+def test_opted_in_audio_only_for_this_capture(store, engine, monkeypatch):
+    from ytll import speech
+
+    store.touch_video(VIDEO)
+    store.set_video(VIDEO, live="is_live")
+    sent = []
+
+    def remote(store, pcm, lang, rate, *, active):
+        assert active()
+        sent.append(pcm)
+        if len(sent) > 1:
+            raise ValueError("送信失敗")
+        return [Word(0, 4000, "Hello there.")], "en", 1
+
+    monkeypatch.setattr(speech, "transcribe", remote)
+    pcm = bytes(128000)
+    engine.api_capture(VIDEO, "trial", True)
+    engine.listen_live(VIDEO, 0, 1, pcm, "trial")
+    assert store.units(VIDEO)[0].text == "Hello there."
+    assert not store.rows("SELECT * FROM word_times")
+    engine.listen_live(VIDEO, 0, 1, pcm, "trial")
+    engine.listen_live(VIDEO, 4000, 1, pcm)
+    engine.listen_live(VIDEO, 8000, 1, pcm, "other")
+    assert len(sent) == 1 and engine.listener.calls == 2
+    engine.listen_live(VIDEO, 12000, 1, pcm, "trial")
+    engine.listen_live(VIDEO, 16000, 1, pcm, "trial")
+    assert len(sent) == 2 and engine.listener.calls == 4
+    assert "送信失敗" in engine.status[VIDEO]["speech_api"]
+    engine.api_capture(VIDEO, "again", True)
+    engine.hear(VIDEO, 20000, 1, pcm, "again")
+    engine.hear(VIDEO, 24000, 1, pcm)
+    engine.api_capture(VIDEO, "again", False)
+    engine._pause = engine.stop.set
+    engine._live_loop()
+    assert engine.listener.calls == 6 and len(sent) == 2
+    assert speech.usage(store)["today"]["local_seconds"] == 24

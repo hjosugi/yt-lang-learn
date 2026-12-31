@@ -7,6 +7,8 @@ let tab;
 let state;
 let settings;
 let capturing = false;
+let apiAvailable = false;
+let serverReady = false;
 let busy = false;
 function say(message, error = false) {
     $("result").textContent = message;
@@ -132,6 +134,7 @@ async function refresh() {
         say("");
     if (state?.videoId !== current?.videoId) {
         $("recognition").open = false;
+        $("api-choice").checked = false;
         $("recognition-edit").replaceChildren();
     }
     state = current;
@@ -140,6 +143,7 @@ async function refresh() {
         $("current-recognition").textContent = YtllRecognition.summary(state?.status);
     capturing = Boolean(capture?.value);
     $("audio").hidden = !capturing && !ytllNeedsAudio(state);
+    showApiChoice();
     $("locations").hidden = $("video-actions").hidden = !state?.hasVideo;
     $("open-side").setAttribute("aria-pressed", String(panel.length > 0));
     $("open-tab").textContent = other ? "別タブへ移動" : "別タブ";
@@ -149,15 +153,21 @@ async function refresh() {
         state?.listBelow ? "動画の下" : bothLeft ? "左サイドバー（動画）" : "左サイドバー";
     $("open-side").textContent = side === "left" ? (bothLeft ? "左サイドバー（ブラウザ）" : "左サイドバー")
         : side === "right" ? "右サイドバー" : "ブラウザのサイドバー";
-    $("recording").textContent = capturing ? "音声取り込み中" : state?.live ? "ライブ字幕" : "音声から字幕を作る";
+    const apiError = state?.status?.messages?.speech_api;
+    if (capturing)
+        $("recording").textContent = capture?.useApi && !apiError
+            ? "OpenAI API で音声取り込み中" : "このPCで音声取り込み中";
     $("recording").classList.toggle("active", capturing);
-    $("capture").textContent = capturing ? "取り込みを停止" : "このタブの音声を取り込む";
+    if (capturing)
+        $("api-live").hidden = !capture?.useApi || Boolean(apiError);
     $("capture").className = capturing ? "btn btn-primary" : "btn btn-outline-secondary";
     $("capture").disabled = !capturing && Boolean(state?.offline);
     const messages = [capture?.status, ...Object.values(state?.status?.messages ?? {})].filter(Boolean);
     $("progress").hidden = !messages.length;
     $("status").textContent = messages.join("　");
-    if (capturing && capture?.problem && capture.status)
+    if (capturing && apiError)
+        say(apiError, true);
+    else if (capturing && capture?.problem && capture.status)
         say(capture.status, true);
     else if (state?.offline && $("server-help").hidden) {
         const notice = "動画の字幕は自動で再接続します。最大15秒ほどお待ちください。";
@@ -176,18 +186,43 @@ async function refresh() {
         say("");
     show();
 }
+function showApiChoice() {
+    if (busy)
+        return;
+    $("api-setup").hidden = !serverReady || apiAvailable || capturing || $("audio").hidden;
+    if ($("api-setup").hidden)
+        $("api-setup").open = false;
+    $("use-api").hidden = !apiAvailable || capturing || $("audio").hidden;
+    $("api-choice").disabled = Boolean(state?.offline);
+    if ($("use-api").hidden || $("api-choice").disabled)
+        $("api-choice").checked = false;
+    $("capture").textContent = capturing ? "取り込みを停止"
+        : $("api-choice").checked ? "OpenAI に送信して開始" : "このタブの音声を取り込む";
+    if (!capturing)
+        $("api-live").hidden = !$("api-choice").checked;
+    if (!capturing)
+        $("recording").textContent = state?.offline ? "字幕の接続待ち"
+            : $("api-choice").checked ? "認識先　OpenAI" : "認識先　このPC";
+}
+$("api-choice").onchange = showApiChoice;
 let failure = false;
 let checkConnection;
 $("capture").onclick = async () => {
     failure = false;
     busy = true;
-    $("capture").disabled = true;
+    $("capture").disabled = $("api-choice").disabled = true;
+    const stopping = capturing;
+    let starting = !capturing;
     try {
         const videoId = state?.videoId ?? "";
         if (!capturing && !videoId)
             return;
+        const useApi = !$("use-api").hidden && $("api-choice").checked;
+        $("capture").textContent = capturing ? "停止中…" : useApi ? "OpenAI への送信を準備中…" : "準備中…";
+        const streamId = capturing ? "" : await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+        starting = false;
         const result = capturing ? await worker("capture-stop") : await worker("capture-start", {
-            streamId: await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }), videoId,
+            streamId, videoId, useApi,
         });
         if (result.error)
             throw new Error(result.error);
@@ -195,11 +230,15 @@ $("capture").onclick = async () => {
     }
     catch (error) {
         failure = true;
-        say(error instanceof Error ? error.message : String(error), true);
+        $("api-choice").checked = false;
+        say(starting ? "取り込みを開始できませんでした。音声は送信していません。動画のタブで拡張メニューを開き直してください。"
+            : error instanceof Error ? error.message : String(error), true);
     }
     finally {
         busy = false;
         await refresh();
+        if (stopping && !failure && !capturing)
+            say("音声の取り込みを停止しました。");
     }
 };
 (async () => {
@@ -215,8 +254,12 @@ $("capture").onclick = async () => {
     worker("sync").catch(() => { });
     checkConnection = ytllWatchServer(() => ytllApi("/api/ping"), (result) => {
         $("method").hidden = $("translation").hidden = !result;
+        serverReady = Boolean(result);
+        apiAvailable = Boolean(result?.speech_api);
+        showApiChoice();
         if (!result)
             return;
+        $("api-price").textContent = `音声1時間あたり約${result.speech_hour_usd}米ドル`;
         const { settings: server, translation_check: last, ai: available } = result;
         YtllTheme.set(server.theme);
         const names = { claude: "Claude Code", codex: "Codex", hermes: "Hermes", muse: "Muse Code", local: "端末内翻訳", auto: "自動切り替え" };

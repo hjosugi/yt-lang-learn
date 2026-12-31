@@ -135,6 +135,7 @@ def align(units, words):
 
 def prepare(db, vid, *, align_audio=False, listener=None):
     from .asr import MARGIN_MS, SLOT_MS, Listener, read_pcm
+    from .speech import local
     from .youtube import Look
 
     video = db.video(vid)
@@ -158,6 +159,7 @@ def prepare(db, vid, *, align_audio=False, listener=None):
             if not len(samples):
                 continue
             words, _, _ = speech.words(samples, "small", "en")
+            local(db, samples)
             raw.extend(
                 Word(w.start + start, w.end + start, w.text)
                 for w in words

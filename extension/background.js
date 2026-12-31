@@ -113,19 +113,27 @@ async function showCapture(tabId, active) {
 }
 
 // The popup asks for the stream id, because opening it is what gives us the right to the tab.
-async function startCapture({ streamId, tabId, videoId }) {
+async function startCapture({ streamId, tabId, videoId, useApi }) {
   await stopCapture()
   await chrome.offscreen.createDocument({
     url: "offscreen.html",
     reasons: ["USER_MEDIA"],
     justification: "再生中の音声から字幕を作るため",
   })
-  const answer = await chrome.runtime.sendMessage({ to: "recorder", type: "start", streamId, videoId, tabId })
+  const session = useApi === true ? crypto.randomUUID() : ""
+  const answer = await chrome.runtime.sendMessage({ to: "recorder", type: "start", streamId, videoId, tabId, session })
   if (!answer?.value) {
     await chrome.offscreen.closeDocument()
     return answer ?? { error: "録音を開始できませんでした" }
   }
-  await chrome.storage.session.set({ capture: { tabId, videoId } })
+  if (session) {
+    const activation = await request(`/api/videos/${videoId}/speech`, { session, start: true })
+    if (!activation.value?.ok) {
+      await chrome.offscreen.closeDocument()
+      return { error: activation.error || "音声認識APIを開始できませんでした。" }
+    }
+  }
+  await chrome.storage.session.set({ capture: { tabId, videoId, session } })
   await showCapture(tabId, true)
   await tellPage(tabId, true)
   return { value: true }
@@ -135,6 +143,9 @@ async function stopCapture(tabId, videoId) {
   const { capture } = await chrome.storage.session.get("capture")
   if (tabId != null && (capture?.tabId !== tabId || (videoId && capture.videoId !== videoId))) return
   await chrome.storage.session.remove("capture")
+  const stopping = capture?.session
+    ? request(`/api/videos/${capture.videoId}/speech`, { session: capture.session, start: false })
+    : null
   if (await hasRecorder()) {
     await chrome.runtime.sendMessage({ to: "recorder", type: "finish" }).catch(() => {})
     await chrome.offscreen.closeDocument()
@@ -143,6 +154,7 @@ async function stopCapture(tabId, videoId) {
     await showCapture(capture.tabId, false).catch(() => {})
     await tellPage(capture.tabId, false)
   }
+  await stopping
   return { value: true }
 }
 
@@ -172,7 +184,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       const info = value
         ? await chrome.runtime.sendMessage({ to: "recorder", type: "status" }).catch(() => null)
         : null
-      return { value, status: info?.status || "", problem: info?.problem }
+      return { value, useApi: Boolean(value && capture.session), status: info?.status || "", problem: info?.problem }
     },
   }[message.type]
   if (!work) return false

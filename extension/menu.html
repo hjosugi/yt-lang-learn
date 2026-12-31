@@ -24,13 +24,23 @@
     </details>
   </div>
   <div class="bar apart" id="translation">
-    <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率</a>
+    <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率・音声認識の使用量</a>
     <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
   </div>
+  <details id="api-setup" hidden>
+    <summary>OpenAI で認識するには</summary>
+    <p>端末で <code>ytll openai-key</code> を実行し、キーを登録してこのメニューを開き直します。送信は取り込みのたびに選べます（従量課金）。</p>
+  </details>
+  <label class="form-check" id="use-api" hidden>
+    <input type="checkbox" class="form-check-input" id="api-choice" autocomplete="off">
+    今回だけ、このタブの音声を OpenAI に送って認識する
+    <span id="api-price" class="note"></span>
+  </label>
   <div class="bar apart" id="audio" hidden>
     <span id="recording" role="status"></span>
     <button type="button" class="btn btn-outline-secondary" id="capture"></button>
   </div>
+  <p id="api-live" class="note" hidden>「取り込みを停止」か動画の切り替えまで送信します。字幕を非表示にしても送信は続きます。</p>
   <details id="recognition" hidden>
     <summary>この動画の言語・話者数　<span class="note" id="current-recognition"></span></summary>
     <div id="recognition-edit"></div>

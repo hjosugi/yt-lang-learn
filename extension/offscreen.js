@@ -13,6 +13,7 @@ let listeningSince = 0;
 let lastHeard = 0;
 let sendFailed = false;
 let lastSent = 0;
+let session = "";
 let videoId = null;
 let tabId = null;
 let player = null;
@@ -32,7 +33,7 @@ function send() {
             pcm[at++] = Math.max(-1, Math.min(1, sample)) * 32767;
     }
     const query = `start=${Math.max(0, Math.round(done.start))}&rate=${done.rate}`;
-    return deliver(videoId, query, pcm);
+    return deliver(videoId, query + (session ? "&session=" + session : ""), pcm);
 }
 // A short server interruption should not lose the utterance. Retries keep
 // the original video and time, and never save tab audio to disk.
@@ -93,6 +94,7 @@ function onBlock(block) {
         send();
 }
 async function start(message) {
+    session = message.session;
     videoId = message.videoId;
     tabId = message.tabId;
     // Chrome's tab capture constraint extends the standard getUserMedia options.
@@ -135,7 +137,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
                 status = "音声が届いていません。動画のミュートや音量を確認してください。";
             }
             else if (lastSent >= listeningSince)
-                status = "このPCで音声を認識中です";
+                status = session ? "音声を処理中です" : "このPCで音声を認識中です";
             else
                 status = "音声を取り込み中です";
         }
@@ -145,11 +147,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (message.to === "recorder" && message.type === "finish") {
         player = null;
         recording = null;
+        session = "";
         Promise.resolve(send()).then(() => reply({ value: true }), () => reply({ value: false }));
         return true;
     }
     if (message.to === "recorder" && message.type === "start") {
-        start(message).then(() => reply({ value: true }), (error) => reply({ error: `音声を取り込めません: ${error.message}` }));
+        start(message).then(() => reply({ value: true }), () => reply({ error: "音声を取り込めません。音声は送信していません。動画のタブを開き直してください。" }));
         return true;
     }
     if (message.to === "recorder" && message.type === "player" && sender.tab?.id === tabId) {

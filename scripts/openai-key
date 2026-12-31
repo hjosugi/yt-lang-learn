@@ -1,0 +1,8 @@
+#!/bin/sh
+# Never accept key material as an argument. The CLI prompts on the terminal.
+set -eu
+cd "$(dirname "$0")/.."
+if [ -x .venv/bin/python ]; then
+    exec .venv/bin/python -m ytll openai-key "$@"
+fi
+exec uv run --frozen ytll openai-key "$@"

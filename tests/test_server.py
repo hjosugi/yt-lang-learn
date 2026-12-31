@@ -606,3 +606,16 @@ def test_recognition_per_video_survives_restart_and_rejects_invalid_input(port, 
             and not reopened.video("bbbbbbbbbbb")["speaker_count"]
         )
     assert call(port, "POST", path, {"speaker_count": 0})[1]["fixed_lang"] == "en"
+
+
+def test_speech_consent_is_extension_only_and_not_a_saved_setting(port, monkeypatch):
+    path = f"/api/videos/{VIDEO}/speech"
+    body = {"session": "7" * 36, "start": True}
+    headers = {"X-YTLL": "1", "Origin": EXTENSION}
+    assert call(port, "POST", path, body, headers)[0] == 400
+    monkeypatch.setattr("ytll.speech.registered", lambda: True)
+    assert call(port, "POST", path, body)[0] == 400
+    assert call(port, "POST", path, body, headers) == (200, {"ok": True})
+    assert call(port, "POST", path, {**body, "start": False}, headers)[0] == 200
+    assert call(port, "GET", "/api/usage/speech")[1]["month"]["calls"] == 0
+    assert call(port, "GET", "/api/ping")[1]["speech_api"] is True

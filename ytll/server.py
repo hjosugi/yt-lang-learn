@@ -36,6 +36,7 @@ from . import (
     review,
     search,
     speakers,
+    speech,
     textindex,
     timing,
     translations,
@@ -311,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
         check = self.app.preflight.confirmed(settings)
         return {
             **self.health(),
+            "speech_api": speech.registered(),
+            "speech_hour_usd": round(60 * speech.USD_PER_MINUTE, 4),
             "settings": settings,
             "default_folder": str(default_folder()),
             "drive_folder": drive.DESTINATION,
@@ -547,6 +550,21 @@ class Handler(BaseHTTPRequestHandler):
             answer["speakers"] = turns.names(self.store, video)
         return answer
 
+    def speech_capture(self, video: str) -> dict:
+        body = self._body()
+        session, start = body.get("session"), body.get("start")
+        if (
+            self.headers.get("Origin") != EXTENSION
+            or not isinstance(session, str)
+            or not re.fullmatch(r"[a-f0-9-]{36}", session)
+            or type(start) is not bool
+        ):
+            raise BadRequest("拡張メニューから音声取り込みを開始してください。")
+        if start and not speech.registered():
+            raise BadRequest("このPCで ytll openai-key を実行してください。")
+        self.engine.api_capture(video, session, start)
+        return {"ok": True}
+
     def hear(self, video: str) -> dict:
         try:
             start, rate = int(self.query["start"]), float(self.query.get("rate", "1"))
@@ -554,7 +572,8 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("start と rate が必要です") from error
         if start < 0 or not 0.25 <= rate <= 4:
             raise BadRequest("start か rate が範囲外です")
-        self.engine.hear(video, start, rate, self._read(MAX_AUDIO))
+        session = self.query.get("session", "") if self.headers.get("Origin") == EXTENSION else ""
+        self.engine.hear(video, start, rate, self._read(MAX_AUDIO), session)
         return {"ok": True}
 
     def complete(self, video: str) -> dict:
@@ -817,6 +836,9 @@ class Handler(BaseHTTPRequestHandler):
         fields = ("ai", "native", "learning", *models.FIELDS)
         return {"translation": {name: settings[name] for name in fields}, "installed": usage.installed()}
 
+    def speech_usage(self) -> dict:
+        return {**speech.usage(self.store), "registered": speech.registered()}
+
     def plan_usage(self) -> dict:
         return usage.read(self._body().get("provider"))
 
@@ -899,6 +921,7 @@ ROUTES = tuple(
         ("POST", r"/api/muse/usage", Handler.muse_usage),
         ("POST", r"/api/lesson/explain", Handler.explain_lesson),
         ("POST", V + "/audio", Handler.hear),
+        ("POST", V + "/speech", Handler.speech_capture),
         ("POST", V + "/complete", Handler.complete),
         ("POST", V + "/refresh", Handler.refresh),
         ("POST", V + "/remove", Handler.remove),
@@ -928,6 +951,7 @@ ROUTES = tuple(
         ("POST", r"/api/models/local", Handler.install_local_model),
         ("GET", r"/api/connections", Handler.connections),
         ("GET", r"/api/usage", Handler.plan_services),
+        ("GET", r"/api/usage/speech", Handler.speech_usage),
         ("POST", r"/api/usage", Handler.plan_usage),
         ("POST", r"/api/git/inspect", Handler.inspect_folder),
         ("POST", r"/api/git/choose", Handler.choose_folder),

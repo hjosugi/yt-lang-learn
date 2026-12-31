@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 
 from . import ai as ai_module
-from . import localmt, quality, speakers, timing, turns
+from . import localmt, quality, speakers, speech, timing, turns
 from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, cached_loop, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
@@ -59,6 +59,7 @@ class Engine:
         self._recent_audio = deque(maxlen=128)
         self._speech_hint: dict[str, tuple[str, int]] = {}
         self._audio: deque = deque(maxlen=90)
+        self._api_capture: tuple[str, str] | None = None
         self._captured_at = float("-inf")
         self._catch_up = False
         self._lock = threading.RLock()
@@ -226,6 +227,8 @@ class Engine:
         with self._lock:
             self._epoch[video_id] = self._epoch.get(video_id, 0) + 1
             self.views.pop(video_id, None)
+            if self._api_capture and self._api_capture[0] == video_id:
+                self._api_capture = None
             self._audio = deque(
                 (item for item in self._audio if item[0] != video_id), maxlen=self._audio.maxlen
             )
@@ -236,13 +239,29 @@ class Engine:
             self._clear_audio(video_id)
             self.store.remove_video(video_id)
 
-    def hear(self, video_id: str, start: int, rate: float, pcm: bytes) -> None:
+    def api_capture(self, video_id, session, start):
+        # An opt-in belongs only to this capture. A restart or a failed
+        # request returns pending audio to the local recognizer.
+        with self._lock:
+            if start:
+                self._api_capture = (video_id, session)
+                self._say(video_id, "speech_api", "")
+            elif self._api_capture == (video_id, session):
+                self._api_capture = None
+
+    def hear(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
         """Sound captured from the tab: 16 kHz mono s16le that began at `start` in the video."""
         with self._lock:
             self._captured_at = time.monotonic()
             if len(self._audio) == self._audio.maxlen:
                 self._say(self._audio[0][0], "backlog", "音声認識が追いつかないため、一部を飛ばしました")
-            self._audio.append((video_id, start, rate, pcm, self._epoch.get(video_id, 0)))
+            if not session:
+                self._say(video_id, "speech_api", "")
+            elif self._api_capture != (video_id, session):
+                if not self.status.get(video_id, {}).get("speech_api"):
+                    self._say(video_id, "speech_api", "APIへの送信を停止し、このPCで音声を認識しています。")
+                session = ""
+            self._audio.append((video_id, start, rate, pcm, self._epoch.get(video_id, 0), session))
         self.wake()
 
     def _next_live(self):
@@ -256,9 +275,12 @@ class Engine:
             recent = len(self._audio) >= 4 and not self._catch_up
             self._catch_up = recent
             take = self._audio.pop if recent else self._audio.popleft
-            video, start, rate, pcm, epoch = take()
-            while self._audio:
-                vid, at, speed, chunk, revision = self._audio[-1 if recent else 0]
+            video, start, rate, pcm, epoch, session = take()
+            # API results have one time range per utterance. Keep the original boundaries.
+            while self._audio and not session:
+                vid, at, speed, chunk, revision, remote = self._audio[-1 if recent else 0]
+                if remote:
+                    break
                 if (vid, speed, revision) != (video, rate, epoch) or len(pcm) + len(chunk) > LIVE_BATCH:
                     break
                 gap = start - at - len(chunk) * rate / 32 if recent else at - start - len(pcm) * rate / 32
@@ -269,7 +291,7 @@ class Engine:
                     start, pcm = at, chunk + pcm
                 else:
                     pcm += chunk
-            return video, start, rate, pcm, epoch
+            return video, start, rate, pcm, epoch, session
 
     def wake(self) -> None:
         with self._wake:
@@ -470,11 +492,11 @@ class Engine:
             if not packet:
                 self._pause()
                 continue
-            video_id, start, rate, pcm, epoch = packet
+            video_id, start, rate, pcm, epoch, session = packet
             try:
                 if epoch != self._epoch.get(video_id, 0):
                     continue
-                self.listen_live(video_id, start, rate, pcm)
+                self.listen_live(video_id, start, rate, pcm, session)
                 with self._lock:
                     if epoch != self._epoch.get(video_id, 0):
                         continue
@@ -507,9 +529,10 @@ class Engine:
         words, lang, sure = self.listener.words(
             samples, model, fixed or video["lang"], rate or 1.0, fixed=bool(fixed), live=rate is not None
         )
+        speech.local(self.store, samples)
         return words, fixed or lang, sure
 
-    def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes) -> None:
+    def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
         import numpy as np
 
         epoch = self._epoch.get(video_id, 0)
@@ -527,7 +550,24 @@ class Engine:
         model = settings["asr_model"]
         if model == "auto":
             model = FAST
-        words, lang, sure = self._recognize(video, samples, model, rate)
+        remote = session and self._api_capture == (video_id, session)
+        if remote:
+            try:
+                words, lang, sure = speech.transcribe(
+                    self.store,
+                    pcm,
+                    video["fixed_lang"],
+                    rate,
+                    active=lambda: self._api_capture == (video_id, session),
+                )
+            except ValueError as exc:
+                with self._lock:
+                    if self._api_capture == (video_id, session):
+                        self._api_capture = None
+                        self._say(video_id, "speech_api", f"{exc} このPCでの認識に切り替えました。")
+                remote = False
+        if not remote:
+            words, lang, sure = self._recognize(video, samples, model, rate)
         shifted = [Word(w.start + start, w.end + start, w.text) for w in words]
         with self._lock, self.store.transaction():
             current = self.store.video(video_id)
@@ -539,7 +579,7 @@ class Engine:
                 self._say(video_id, "capture", "音声は届いています。聞き取れる話し声を待っています。")
                 return
             known = self._recognised_language(current, lang, sure, words)
-            self._fill_gaps(video_id, shifted, lang)
+            self._fill_gaps(video_id, shifted, lang, timed=not remote)
             self._recent_audio.append(segment)
             if not current["source"]:
                 self.store.set_video(video_id, source="live")
@@ -559,7 +599,7 @@ class Engine:
             self._heard_live.put((video_id, epoch, start, samples))
         self.wake()
 
-    def _fill_gaps(self, video_id, words, lang):
+    def _fill_gaps(self, video_id, words, lang, *, timed=True):
         """Keep existing live captions when a longer archive or a replay overlaps them."""
         if not words:
             return
@@ -593,7 +633,8 @@ class Engine:
         groups.extend(to_units(pending, lang))
         if groups:
             self.store.add_units(video_id, groups)
-            timing.save(self.store, video_id, added, "whisper")
+            if timed:
+                timing.save(self.store, video_id, added, "whisper")
 
     def _listen_ahead(self) -> bool:
         settings = self.store.settings()

@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, launch, muse
+from . import __version__, launch, muse, speech
 from .env import load_env
 
 UNIT = """[Unit]
@@ -68,6 +68,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     muse.add_command(sub)
+    key = sub.add_parser("openai-key", help="このPCのキーリングに音声認識用の OpenAI API キーを登録する")
+    action = key.add_mutually_exclusive_group()
+    action.add_argument(
+        "--status", action="store_true", help="登録記録と今日・今月の音声認識の使用量を表示する"
+    )
+    action.add_argument("--test", action="store_true", help="短い合成音声を OpenAI に送って試す（従量課金）")
     timing = sub.add_parser("timings", help="保存した字幕に単語時刻を追加する")
     timing.add_argument("url")
     timing.add_argument("--align", action="store_true", help="保存済みの英語の音声と手動字幕を端末内で照合")
@@ -418,6 +424,7 @@ def cmd_service(args) -> None:
 
 
 COMMANDS = {
+    "openai-key": speech.command,
     "timings":cmd_timings,
     "open":launch.study_browser, "study":muse.study, "mcp":cmd_mcp, "serve": cmd_serve, "prepare": cmd_prepare, "sub": cmd_sub, "video": cmd_video, "repack": cmd_repack, "phrases": cmd_phrases,
     "coach":cmd_coach, "polish":cmd_polish, "muse": muse.command, "model": cmd_model, "import-history": cmd_import,

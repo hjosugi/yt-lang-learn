@@ -44,6 +44,25 @@ async function checkPlans(web, url, ext) {
   await web.reload()
   const section = web.locator(".usage")
   await section.waitFor()
+  await section.getByRole("heading", {name:"音声認識の使用量"}).waitFor()
+  await section.getByText("Whisper（このPC）").first().waitFor()
+  const meter = section.getByRole("button", {name:"使用量を更新"})
+  let finishUsage
+  const waiting = new Promise(resolve => finishUsage = resolve)
+  const usagePath = "**/api/usage/speech"
+  await web.route(usagePath, async route => {
+    await waiting
+    await route.abort()
+  })
+  await meter.click()
+  await section.getByText("使用量を確認中…").waitFor()
+  assert.ok(await meter.isDisabled())
+  finishUsage()
+  await section.getByText(/前回の値を表示/).waitFor()
+  assert.ok(await section.locator(".speech-usage").isVisible())
+  await web.unroute(usagePath)
+  await meter.click()
+  await section.getByText(/前回の値を表示/).waitFor({state:"detached"})
   assert.deepEqual(calls, [])
   assert.equal(await web.locator("nav.jump").count(), 0)
   await section.getByRole("button", { name: "使用率を確認" }).click()
@@ -599,6 +618,43 @@ async function run() {
     assert.equal(await menu.locator("[data-list=left]").innerText(), "左サイドバー")
     const layout = await worker.evaluate(() => chrome.sidePanel.getLayout?.())
     if (layout?.side === "right") assert.equal(await menu.locator("#open-side").innerText(), "右サイドバー")
+    // Verify that the actual extension worker can opt in and stop. No audio is sent.
+    const marker = path.join(work, "openai-registered")
+    fs.writeFileSync(marker, "")
+    try {
+      const accepted = await worker.evaluate(async (id) => {
+        const session = crypto.randomUUID()
+        const toggle = (start) => request(`/api/videos/${id}/speech`, { session, start })
+        return [await toggle(true), await toggle(false)]
+      }, vid)
+      assert.deepEqual(accepted, [{value:{ok:true}}, {value:{ok:true}}])
+    } finally {
+      fs.unlinkSync(marker)
+    }
+    // Simulate a slow permission prompt without accessing a microphone or tab audio.
+    await menu.evaluate(async () => {
+      const send = chrome.tabs.sendMessage.bind(chrome.tabs)
+      chrome.tabs.sendMessage = async (id, msg) => {
+        const response = await send(id, msg)
+        return msg.type === "state" ? {...response, live:true} : response
+      }
+      chrome.tabCapture.getMediaStreamId = () => new Promise((_, reject) => {
+        window.denyCapture = () => reject(new Error("permission denied"))
+      })
+      await refresh()
+    })
+    await menu.locator("#api-setup summary").click()
+    assert.match(await menu.locator("#api-setup").innerText(), /ytll openai-key/)
+    await menu.evaluate(() => { apiAvailable = true; showApiChoice() })
+    const choice = menu.locator("#api-choice")
+    await choice.check()
+    await menu.getByRole("button", {name:"OpenAI に送信して開始"}).click()
+    assert.ok(await choice.isDisabled())
+    await menu.evaluate(() => window.denyCapture())
+    await menu.getByText(/音声は送信していません/).waitFor()
+    assert.equal(await choice.isChecked(), false)
+    await menu.reload()
+    await menu.locator("#locations").waitFor()
     const change = menu.locator("#recognition summary")
     await change.click()
     const lang = menu.getByRole("combobox", {name: "話している言語"})

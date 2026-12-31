@@ -77,3 +77,39 @@ test("capture resumes after a pause or a stale playhead and retries only the ori
   await run(20*60*6)
   assert.equal(sent.length,stale+90)
 })
+
+test("API consent is per capture, ends at stop and is never sent on a local recording", async () => {
+  const ignore = {addListener:()=>{}}
+  let capture, recorder = false
+  const requests = [], starts = []
+  const chrome = {
+    runtime: { onMessage:ignore, onStartup:ignore,
+      getContexts:async()=>recorder ? [{}] : [],
+      sendMessage:async msg=>{ if (msg.type === "start") starts.push(msg); return {value:true} } },
+    tabs:{onUpdated:ignore,onRemoved:ignore,sendMessage:async()=>{}},
+    storage:{session:{get:async()=>({capture}),set:async obj=>{capture=obj.capture},remove:async()=>{capture=null}}},
+    commands:{onCommand:ignore},
+    offscreen:{createDocument:async()=>{recorder=true}, closeDocument:async()=>{recorder=false}},
+    action:{setBadgeBackgroundColor:async()=>{}, setBadgeTextColor:async()=>{},setBadgeText:async()=>{},setTitle:async()=>{}},
+  }
+  const context = vm.createContext({chrome, crypto: {randomUUID:()=> "1".repeat(36)},AbortSignal,
+    fetch: async(url,opts)=>{
+      requests.push([url,JSON.parse(opts.body)])
+      return {ok:true,json:async()=>({ok:true}),headers:{get:()=>null}}
+    }})
+  vm.runInContext(source("background"), context)
+  const opts = {tabId: 14,streamId: "test",videoId}
+  await context.startCapture(opts)
+  assert.equal(starts[0].session,"")
+  assert.deepEqual(requests,[])
+  await context.startCapture({...opts,useApi:true})
+  assert.equal(starts[1].session,capture.session)
+  assert.ok(capture.session)
+  await context.stopCapture(14,videoId)
+  assert.equal(capture,null)
+  await context.startCapture(opts)
+  assert.equal(starts[2].session,"")
+  assert.deepEqual(requests.map(([_,req])=>req.start),[true,false])
+  assert.equal(requests[0][1].session,requests[1][1].session)
+  assert.ok(requests.every(([url])=>url.endsWith("/"+videoId+"/speech")))
+})
