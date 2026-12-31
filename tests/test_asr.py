@@ -1,0 +1,116 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ytll.asr import RATE, Listener, _loops
+from ytll.text import Word, join_text, to_units
+
+
+def repeat(phrase, count, step, start=0):
+    return [Word(start + i * step, start + (i + 1) * step, token) for i, token in enumerate(phrase * count)]
+
+
+def test_repeated_phrase_can_span_or_share_tokens():
+    for tokens, step in [(["私", "が"], 95), (["私が"], 190), ([" I", " just"], 40)]:
+        words = repeat(tokens, 70, step)
+        assert list(_loops(words)) == [(0, len(words))]
+    assert list(_loops([Word(0, 1200, "私が" * 19)])) == [(0, 1)]
+    assert list(_loops(repeat(["あ、"], 5, 70))) == [(0, 5)]
+
+
+def test_real_repetition_and_boundaries():
+    assert not list(_loops([]))
+    assert not list(_loops(repeat(["あ、"], 4, 10)))
+    assert not list(_loops(repeat(["あ、"], 5, 75)))
+    assert not list(_loops(repeat(["あ、"], 10, 180)))
+    assert not list(_loops(repeat(["私", "が"], 12, 220)))
+    assert not list(_loops(repeat([" no!"], 10, 180)))
+
+
+class Decoder:
+    def __init__(self, *answers):
+        self.answers = iter(answers)
+        self.calls = []
+
+    def transcribe(self, samples, **options):
+        self.calls.append((len(samples), options))
+        answer = next(self.answers)
+        if isinstance(answer, Exception):
+            raise answer
+        words = [SimpleNamespace(start=w.start / 1000, end=w.end / 1000, word=w.text) for w in answer]
+        segment = SimpleNamespace(words=words, avg_logprob=0, no_speech_prob=0)
+        return [segment], SimpleNamespace(
+            language=options["language"] or "en",
+            language_probability=0.95,
+            duration_after_vad=len(samples) / RATE,
+        )
+
+
+def hear(model, seconds, scale=1.0):
+    listener = Listener()
+    listener._models["base"] = model
+    return listener.words(np.zeros(seconds * RATE), "base", "ja-JP", scale)
+
+
+def test_relisten_before_scaling_and_keep_context_only_once():
+    original = [Word(0, 940, "前"), *repeat(["私", "が"], 50, 50, 1000), Word(6000, 7000, "後")]
+    model = Decoder(
+        original,
+        [
+            Word(100, 300, "前"),
+            Word(600, 1100, " My"),
+            Word(1300, 2200, " friends"),
+            Word(5400, 5800, " matter"),
+            Word(5800, 6000, "後"),
+        ],
+    )
+    words, lang, prob = hear(model, 7, 1.5)
+    assert (lang, prob) == ("ja", 0.95)
+    assert words == [
+        Word(0, 1410, "前"),
+        Word(1500, 2100, " My"),
+        Word(2400, 3750, " friends"),
+        Word(8550, 9000, " matter"),
+        Word(9000, 10500, "後"),
+    ]
+    assert model.calls[1][0] == 6100 * RATE // 1000
+    assert [options["language"] for _, options in model.calls] == ["ja", None]
+
+
+@pytest.mark.parametrize("again", [[], repeat(["あ"], 80, 15), RuntimeError("decoder failed")])
+def test_bad_retry_is_not_displayed_or_retried(again):
+    left, right = Word(0, 700, "前"), Word(3000, 3500, "後")
+    model = Decoder([left, *repeat(["あ、"], 37, 50, 1000), right], again)
+    assert hear(model, 4)[0] == [left, right]
+    assert len(model.calls) == 2
+
+
+def test_long_untranscribed_speech_after_language_switch():
+    host = Word(0, 1000, "泣いてますね")
+    model = Decoder([host], [Word(250, 550, " My"), Word(550, 1000, " friends")])
+    words, lang, _ = hear(model, 12)
+    assert words == [host, Word(1250, 1550, " My"), Word(1550, 2000, " friends")]
+    assert lang == "ja"
+    assert model.calls[1][0] == 11 * RATE
+    assert hear(Decoder([host]), 8)[0] == [host]
+    assert hear(Decoder([]), 12)[0] == []
+
+
+def test_english_words_stay_readable_in_japanese_subtitles():
+    words = [Word(i * 500, (i + 1) * 500, t) for i, t in enumerate([" My", " friends", " are", " here."])]
+    units = to_units(words, "ja", max_ms=1000)
+    assert [u.text for u in units] == ["My friends", "are here."]
+    assert join_text([u.text for u in units], "ja") == "My friends are here."
+    assert join_text(["泣いて", "ますね"], "ja") == "泣いてますね"
+
+
+def test_translator_can_separate_a_host_and_a_reply_in_english():
+    words = [
+        Word(0, 700, "泣いてますね"),
+        Word(700, 800, " I"),
+        Word(800, 900, " just"),
+        Word(900, 1200, " want"),
+    ]
+    assert [u.text for u in to_units(words, "ja")] == ["泣いてますね", "I just want"]
+    assert join_text(["泣いてますね", "I just want"], "ja") == "泣いてますね I just want"

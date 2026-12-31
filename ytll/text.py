@@ -15,6 +15,7 @@ SENTENCE_END = re.compile(r"[.!?。！？…]['\"”’」』)]*$")
 CLAUSE_END = re.compile(r"[,;:、，；：]$")
 MUSIC_ONLY = re.compile(r"^[\s♪♫\[\]()（）*]*$")
 TURN = re.compile(r"\s*(?:>>|&gt;&gt;)+\s*")  # captions write this where another person begins to speak
+ENGLISH_WORD = re.compile(r" [A-Za-z]")
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,15 @@ def target_for(settings, lang):
 
 def join_text(pieces, lang: str) -> str:
     """Reassemble a displayed sentence without inserting spaces in unspaced languages."""
-    return ("" if base_lang(lang) in UNSPACED else " ").join(pieces).strip()
+    if base_lang(lang) not in UNSPACED:
+        return " ".join(pieces).strip()
+    # A guest may answer in English on a Japanese stream.
+    result = ""
+    for piece in pieces:
+        if result and not result[-1].isspace() and re.match(r"[A-Za-z]", piece):
+            result += " "
+        result += piece
+    return result.strip()
 
 
 def tidy(text: str) -> str:
@@ -123,7 +132,9 @@ def mark_turns(words: list[Word]) -> tuple[list[Word], set[int]]:
 
 def join_words(words: list[Word], lang: str) -> str:
     if base_lang(lang) in UNSPACED:
-        return tidy("".join(w.text.strip() for w in words))
+        # Keep the spaces Whisper supplied between English words, but do not
+        # introduce spaces between fragments of a single word.
+        return tidy("".join(w.text if ENGLISH_WORD.match(w.text) else w.text.strip() for w in words))
     return tidy("".join(w.text if w.text.startswith(" ") else " " + w.text for w in words))
 
 
@@ -136,7 +147,8 @@ def to_units(
     turns=frozenset(),
 ) -> list[Unit]:
     """Cut a stream of words at sentence ends, pauses, a change of speaker and a maximum size."""
-    if base_lang(lang) in UNSPACED:
+    unspaced = base_lang(lang) in UNSPACED
+    if unspaced:
         max_chars = max_chars // 2
     units: list[Unit] = []
     bucket: list[Word] = []
@@ -148,12 +160,20 @@ def to_units(
                 units.append(Unit(bucket[0].start, bucket[-1].end, text))
             bucket.clear()
 
-    for word in words:
+    for i, word in enumerate(words):
         if bucket:
             size = sum(len(w.text) for w in bucket)
             last = bucket[-1]
+            # A translator can join units but cannot split one in two languages.
+            reply = (
+                unspaced
+                and not last.text.isascii()
+                and i + 2 < len(words)
+                and all(ENGLISH_WORD.match(w.text) for w in words[i : i + 3])
+            )
             if (
-                word.start in turns
+                reply
+                or word.start in turns
                 or word.start - last.end >= gap_ms
                 or size + len(word.text) > max_chars
                 or word.end - bucket[0].start > max_ms
