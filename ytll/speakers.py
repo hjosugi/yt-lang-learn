@@ -26,6 +26,7 @@ SLOT_MS = 60_000
 IDLE = 120  # seconds before the process is ended
 THREADS = 3
 SAME = 0.5  # cosine similarity: the same person scores 0.5-0.9 across slots, others mostly below 0.4
+STRONG = 0.8  # until the specified people are found, merge long samples only on a strong match
 CLOSE = 0.35  # enough for a few words, which describe a voice less exactly
 NEW_MS = 2_500  # a voice has to say this much in a slot to become a new speaker
 LIMIT = 24
@@ -188,6 +189,9 @@ def link(store: Store, video_id: str, offset: int, found: dict, slot: int | None
         return vector / (np.linalg.norm(vector) or 1)
 
     with store.transaction():
+        count = store.video(video_id)["speaker_count"]
+        if count == 1:
+            return
         known = {
             row["id"]: [np.frombuffer(row["print"], dtype="<f4"), row["heard_ms"]]
             for row in store.rows("SELECT id,print,heard_ms FROM speakers WHERE video_id=?", video_id)
@@ -200,14 +204,25 @@ def link(store: Store, video_id: str, offset: int, found: dict, slot: int | None
         for local in sorted(found["prints"], key=lambda k: -spoken.get(k, 0)):
             voice, length = unit(found["prints"][local]), spoken.get(local, 0)
             scores = {number: float(voice @ unit(print_)) for number, (print_, _) in known.items()}
+            # A known cast can distinguish two locally distinct voices that
+            # otherwise match the same global speaker.
+            threshold = SAME if length >= NEW_MS else CLOSE
+            if len(known) < count and length >= NEW_MS:
+                threshold = STRONG
+                scores = {k: value for k, value in scores.items() if k not in chosen.values()}
             best = max(scores, key=scores.get, default=None)
-            if best is not None and scores[best] >= (SAME if length >= NEW_MS else CLOSE):
+            if best is not None and scores[best] >= threshold:
                 print_, heard = known[best]
                 # The average drifts slowly towards how the voice sounds over the whole video.
                 known[best] = [unit(unit(print_) * min(heard, 120_000) + voice * length), heard + length]
             elif length >= NEW_MS and len(known) < LIMIT:
                 best = max(known, default=0) + 1
                 known[best] = [voice, length]
+            elif count and best is not None and len(known) >= count:
+                # A brief reply (or a full automatic roster) still belongs
+                # to the closest voice. Do not drift its reference print.
+                chosen[local] = best
+                continue
             else:
                 continue
             chosen[local] = best

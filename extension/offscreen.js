@@ -9,6 +9,7 @@ const MAX_SECONDS = 4
 const QUIET = 0.006
 const QUIET_SECONDS = 0.35
 
+let recording = null
 let listeningSince = 0
 let lastHeard = 0
 let sendFailed = false
@@ -32,19 +33,31 @@ function send() {
     for (const sample of block) pcm[at++] = Math.max(-1, Math.min(1, sample)) * 32767
   }
   const query = `start=${Math.max(0, Math.round(done.start))}&rate=${done.rate}`
-  return fetch(`${SERVER}/api/videos/${videoId}/audio?${query}`, {
-    method: "POST",
-    signal: AbortSignal.timeout(5000),
-    headers: { "X-YTLL": "1", "Content-Type": "application/octet-stream" },
-    body: pcm,
-  })
-    .then((response) => {
+  return deliver(videoId, query, pcm)
+}
+
+// A short server interruption should not lose the utterance. Retries keep
+// the original video and time, and never save tab audio to disk.
+async function deliver(id, query, pcm) {
+  for (const delay of [0, 500, 1500, 3000]) {
+    if (delay) {
+      await new Promise(resolve => setTimeout(resolve, delay))
+      if (!recording || videoId !== id) return
+    }
+    try {
+      const response = await fetch(`${SERVER}/api/videos/${id}/audio?${query}`, {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        headers: { "X-YTLL": "1", "Content-Type": "application/octet-stream" },
+        body: pcm,
+      })
       sendFailed = !response.ok
       if (response.ok) lastSent = Date.now()
-    })
-    .catch(() => {
+      if (response.status < 500) return
+    } catch {
       sendFailed = true
-    })
+    }
+  }
 }
 
 function onBlock(block) {
@@ -88,8 +101,17 @@ async function start(message) {
   const tap = new AudioWorkletNode(context, "tap", { numberOfOutputs: 0 })
   tap.port.onmessage = (event) => onBlock(event.data)
   context.createMediaStreamSource(stream).connect(tap)
+  recording = { stream, speaker, context, tap }
   stream.getAudioTracks()[0].onended = () =>
-    chrome.runtime.sendMessage({ to: "worker", type: "capture-stop" })
+    chrome.runtime.sendMessage({ to: "worker", type: "capture-stop", videoId, tabId })
+  resumeAudio()
+}
+
+function resumeAudio() {
+  if (!recording) return
+  for (const audio of [recording.context, recording.speaker]) {
+    if (audio.state === "suspended" || audio.state === "interrupted") audio.resume().catch(() => {})
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -111,6 +133,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message.to === "recorder" && message.type === "finish") {
     player = null
+    recording = null
     Promise.resolve(send()).then(
       () => reply({ value: true }),
       () => reply({ value: false }),
@@ -126,6 +149,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message.to === "recorder" && message.type === "player" && sender.tab?.id === tabId) {
     player = message.videoId === videoId ? message.player : null
+    if (player?.playing) resumeAudio()
   }
   return false
 })

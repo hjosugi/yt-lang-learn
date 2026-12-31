@@ -87,7 +87,7 @@ function buildRow(group) {
   if (names[group.speaker]) {
     row.classList.add("voice")
     YtllVoice.paint(row, group.speaker)
-    if (group.turn) {
+    if (group.turn || resultPage) {
       const who = make("button", "voice-name", names[group.speaker])
       who.title = "名前を付ける"
       who.addEventListener("click", () => rename(who, group.speaker))
@@ -216,6 +216,7 @@ async function search(offset = 0) {
   try {
     const data = await ytllApi("/api/videos/" + videoId + "/reader?" + params)
     if (generation !== requestId) return
+    names = data.speakers ?? names
     resultPage = data
     $("pager").hidden = !data.count
     $("prev").disabled = !data.offset
@@ -274,7 +275,13 @@ async function refresh() {
     render()
   } else follow(ms)
   if (state.offline) return say("字幕の更新を待っています。サーバーに接続できません。", true)
-  say(Object.values(state.status.messages ?? {}).join("　"))
+  const messages = Object.values(state.status.messages ?? {})
+  if (!state.count && !state.recording && state.live) {
+    messages.push("ライブ字幕を作るには拡張メニューで「このタブの音声を取り込む」を押してください。")
+  } else if (!state.count && !messages.length) {
+    messages.push(state.recording ? "再生中の話し声を待っています。" : "まだ字幕がありません。拡張メニューで音声を取り込めます。")
+  }
+  say(messages.join("　"))
 }
 
 $("query").addEventListener("input", (event) => {

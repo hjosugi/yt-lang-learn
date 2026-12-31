@@ -202,6 +202,8 @@ async function refresh() {
   $("return").hidden = !state?.hasVideo
   if (sampleId !== state?.videoId) {
     sampleId = state?.videoId
+    if (sampleId) YtllRecognition.edit($("recognition-edit"), sampleId, ytllApi, () => { sample = [] })
+    else $("recognition-edit").replaceChildren()
     sample = []
     show()
     showServer()
@@ -250,7 +252,14 @@ for (const name of ["history", "review", "phrases", "practice", "read"]) {
 
 const tabs = [...document.querySelectorAll("[role=tab]")]
 
+function reloadRecognition() {
+  const box = $("recognition-edit")
+  if (sampleId && box.dataset.dirty !== "true")
+    YtllRecognition.edit(box, sampleId, ytllApi, () => { sample = [] })
+}
+
 function openTab(chosen) {
+  if (chosen.id === "tab-video" && $("video").hidden) reloadRecognition()
   for (const each of tabs) {
     const on = each === chosen
     each.setAttribute("aria-selected", String(on))
@@ -308,6 +317,7 @@ async function showShortcuts() {
   })
   window.addEventListener("focus", async () => {
     showShortcuts()
+    if (!$("video").hidden) reloadRecognition()
     try {
       server = (await ytllApi("/api/ping")).settings
       showServer()

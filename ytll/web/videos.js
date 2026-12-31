@@ -1,5 +1,5 @@
 // The list of videos, and everything that can be done to one of them.
-import { action, api, readList, choice, clock, el, link, main, modal, onPage, say, switcher, watch } from "./app.js"
+import { action, api, readList, choice, clock, el, link, main, modal, onPage, open, say, switcher, watch } from "./app.js"
 import { icon } from "./player.js"
 import { destination } from "./storage.js"
 import { sceneSearch } from "./scenes.js"
@@ -303,6 +303,7 @@ function videoRow(video, removed, grouped) {
         ),
         el("a.btn.btn-outline-secondary.btn-sm", { href: "#practice/" + video.id }, "聞き取り"),
         el("a.btn.btn-outline-secondary.btn-sm", { href: read }, "字幕を読む"),
+        recognitionButton(video),
         videoMenu(video, removed, true),
       ),
     ),
@@ -322,6 +323,25 @@ function videoRow(video, removed, grouped) {
 }
 
 // ---- one video ----------------------------------------------------------------------------------
+
+export function recognitionButton(video, detail = false) {
+  const label = (v) => v.fixed_lang || v.speaker_count ? "言語・話者数　" + YtllRecognition.summary(v) : "言語・話者数"
+  const button = action(label(video), () => {
+    const body = el("div")
+    const close = modal("この動画の言語・話者数", [el("div.stack", {}, subject(video), body)])
+    YtllRecognition.edit(body, video.id, api, async (_, result) => {
+      close()
+      await open()
+      say(result)
+    })
+  }, false, true)
+  if (detail) window.addEventListener("focus", async () => {
+    if (!button.isConnected) return
+    const current = await api("/api/videos/" + video.id + "/recognition").catch(() => null)
+    if (current) button.textContent = label(current)
+  }, onPage())
+  return button
+}
 
 export function videoMenu(video, removed, small = false, hasCaptions = Boolean(video.units)) {
   const item = (label, work) =>

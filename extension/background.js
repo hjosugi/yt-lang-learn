@@ -131,8 +131,9 @@ async function startCapture({ streamId, tabId, videoId }) {
   return { value: true }
 }
 
-async function stopCapture() {
+async function stopCapture(tabId, videoId) {
   const { capture } = await chrome.storage.session.get("capture")
+  if (tabId != null && (capture?.tabId !== tabId || (videoId && capture.videoId !== videoId))) return
   await chrome.storage.session.remove("capture")
   if (await hasRecorder()) {
     await chrome.runtime.sendMessage({ to: "recorder", type: "finish" }).catch(() => {})
@@ -162,7 +163,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return { value: true }
     },
     "capture-start": () => startCapture(message),
-    "capture-stop": () => stopCapture(),
+    "capture-stop": () => stopCapture(sender.tab?.id ?? message.tabId, message.videoId),
     "capture-state": async () => {
       const { capture } = await chrome.storage.session.get("capture")
       const value = Boolean(
@@ -190,19 +191,22 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
   const { capture } = await chrome.storage.session.get("capture")
   if (capture?.tabId !== tabId) return
   // Stop before placing any subsequent tab's audio into this video's timeline.
-  const url = change.url && new URL(change.url)
+  // A loading event often carries no change.url at all, including
+  // refreshing or jumping within the same video. Check the current tab.
+  const address = change.url ?? tab.url
+  const url = address && new URL(address)
   const id =
-    url && url.hostname === "www.youtube.com"
+    url && url.origin === "https://www.youtube.com"
       ? url.pathname === "/watch"
         ? url.searchParams.get("v")
         : url.pathname.match(/^\/(?:shorts|live)\/([\w-]{11})/)?.[1]
       : null
-  if (id !== capture.videoId) await stopCapture()
+  if (id !== capture.videoId) await stopCapture(tabId, capture.videoId)
 })
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const { capture } = await chrome.storage.session.get("capture")
-  if (capture?.tabId === tabId) await stopCapture()
+  if (capture?.tabId === tabId) await stopCapture(tabId, capture.videoId)
 })
 
 chrome.commands.onCommand.addListener(async (command, tab) => {

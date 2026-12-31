@@ -19,7 +19,7 @@ class FakeListener:
     def warm(self, model):
         pass
 
-    def words(self, samples, model, lang="", scale=1.0):
+    def words(self, samples, model, lang="", scale=1.0, *, fixed=False, live=False):
         self.calls += 1
         return (
             [Word(int(i * 500 * scale), int((i * 500 + 400) * scale), f" w{i}") for i in range(6)],
@@ -175,7 +175,7 @@ def test_live_silence_language_consensus_and_partial_replay(engine, store, monke
     samples = iter(
         [([], "en", 1), (words, "en", 0.6), (words, "es", 0.57), (words, "en", 0.66), (words, "en", 0.6)]
     )
-    monkeypatch.setattr(engine.listener, "words", lambda *args: next(samples))
+    monkeypatch.setattr(engine.listener, "words", lambda *args, **kwargs: next(samples))
     engine.listen_live(VIDEO, 0, 1, pcm)
     assert not store.video(VIDEO)["source"] and not store.video(VIDEO)["lang"]
     assert "話し声" in engine.status[VIDEO]["capture"]
@@ -451,7 +451,7 @@ def test_replay_repairs_only_cached_recognition_loops(store, engine, monkeypatch
     before = store.cues(VIDEO, "en")
     words = [] if protect == "empty" else [Word(1000, 3000, " My"), Word(3000, 6000, " friends")]
     monkeypatch.setattr("ytll.engine.read_pcm", lambda *_: None)
-    monkeypatch.setattr(engine.listener, "words", lambda *_: (words, "ja", 1))
+    monkeypatch.setattr(engine.listener, "words", lambda *_, **kwargs: (words, "ja", 1))
     if protect == "interrupted":
         with monkeypatch.context() as stop:
             stop.setattr("ytll.timing.save", lambda *_: pytest.fail("interrupted"))
@@ -489,7 +489,169 @@ def test_download_crossing_slot_boundary_still_repairs_watched_line(store, engin
 
     monkeypatch.setattr(engine, "_sound_of", download)
     monkeypatch.setattr("ytll.engine.read_pcm", lambda *_: None)
-    monkeypatch.setattr(engine.listener, "words", lambda *_: ([Word(24000, 29000, " My friends")], "ja", 1))
+    monkeypatch.setattr(
+        engine.listener, "words", lambda *_, **kwargs: ([Word(24000, 29000, " My friends")], "ja", 1)
+    )
     assert engine._listen_ahead()
     assert store.units(VIDEO) == [Unit(24000, 29000, "My friends")]
     assert not engine._listen_ahead()
+
+
+def test_changing_language_restores_archived_text_and_edits(store, engine):
+    ready(store, 4)
+    store.record_watch(VIDEO, 12000, 8000)
+    store.add_cues(VIDEO, "ja", [(Unit(0, 4000, "line 0"), "手直し")], "edited")
+    store.mark_heard(VIDEO, 0)
+    store.run("INSERT INTO turns VALUES(?,5000)", VIDEO)
+    store.run("INSERT INTO word_times VALUES(?,0,1000,'line','youtube')", VIDEO)
+    store.run("INSERT INTO coaching VALUES(?,0,'ja','line','test','','')", VIDEO)
+    original = {t: store.tuples(f"SELECT * FROM {t}") for t in store._caption_columns}
+    assert engine.configure_recognition(VIDEO, {"fixed_lang": "ja", "speaker_count": 2})
+    assert engine.target(store.video(VIDEO)) == "en"
+    assert not any(store.tuples(f"SELECT * FROM {t}") for t in store._caption_columns)
+    engine._look = lambda _: NoTrack(False, ("auto:en-orig", [Unit(0, 100, "wrong")]))
+    engine._take(VIDEO, engine._epoch[VIDEO])
+    assert not store.units(VIDEO) and store.video(VIDEO)["lang"] == "ja"
+    engine._look = lambda _: NoTrack(False, ("manual:ja", [Unit(0, 100, "正しい")]))
+    engine._take(VIDEO, engine._epoch[VIDEO])
+    assert store.units(VIDEO)[0].text == "正しい"
+    for _ in range(2):
+        assert not engine.configure_recognition(VIDEO, {"fixed_lang": ""})
+        assert store.video(VIDEO)["speaker_count"] == 2
+        assert store.video(VIDEO)["lang"] == "en"
+        assert {t: store.tuples(f"SELECT * FROM {t}") for t in store._caption_columns} == original
+        assert not engine.configure_recognition(VIDEO, {"fixed_lang": "ja"})
+        assert store.units(VIDEO)[0].text == "正しい"
+    assert len(store.rows("SELECT * FROM watches")) == 1
+    engine.forget(VIDEO)
+    assert not store.rows("SELECT * FROM caption_versions") and not store.rows("SELECT * FROM recognition")
+
+
+def test_live_changes_do_not_mix_in_flight_results_or_discard_the_past(store, engine):
+    ready(store, 1, "live", "ja")
+    store.set_video(VIDEO, live="is_live")
+    calls = []
+
+    def words(samples, model, lang, scale, *, fixed=False, live=False):
+        assert live
+        calls.append((lang, fixed))
+        if len(calls) == 1:
+            engine.configure_recognition(VIDEO, {"fixed_lang": "en"})
+        return [Word(0, 500, "Yes.")], "en", 0.99
+
+    engine.listener.words = words
+    for t in [10000, 12000, 14000]:
+        if t == 14000:
+            engine.configure_recognition(VIDEO, {"fixed_lang": ""})
+        engine.listen_live(VIDEO, t, 1, b"\0\0" * 16000)
+    assert calls == [("ja", False), ("en", True), ("", False)]
+    assert [u.start for u in store.units(VIDEO)] == [0, 12000, 14000]
+    assert store.video(VIDEO)["lang"] == "en"
+
+
+def test_archive_recheck_and_slot_follow_pinned_language(store, engine, monkeypatch):
+    old = ready(store, 1, "asr", "ja")
+    engine.configure_recognition(VIDEO, {"fixed_lang": "en"})
+    engine._look = lambda _: NoTrack(False)
+    engine._take(VIDEO, engine._epoch[VIDEO])
+    assert store.video(VIDEO)["lang"] == "en"
+
+    def words(samples, model, lang, rate, *, fixed, live):
+        assert not live
+        assert fixed and lang == "en"
+        return [Word(0, 800, "Yes.")], "ja", 0.99
+
+    monkeypatch.setattr("ytll.engine.read_pcm", lambda *args: [])
+    engine.listener.words = words
+    engine.listen_slot(old, 0, "sample", "base")
+    assert store.units(VIDEO)[0].text == "Yes." and store.video(VIDEO)["lang"] == "en"
+
+
+def test_live_wait_for_next_clause_but_release_a_final_fragment(store, engine):
+    ready(store, 0, "live")
+    store.set_video(VIDEO, live="is_live")
+    video = store.video(VIDEO)
+    store.add_units(
+        VIDEO, [Unit(0, 1000, "All of them!"), Unit(1200, 2900, "With the whole management team")]
+    )
+    settings = store.settings() | {"ai": "auto"}
+    engine._first_pending[VIDEO] = -60
+    first = engine.next_batch(video, Viewing(), settings, 60)
+    assert [u.start for u in first] == [0]
+    store.add_cues(VIDEO, "ja", [(first[0], "全部！")], "claude:best")
+    engine._first_pending[VIDEO] = -60
+    assert [u.start for u in engine.next_batch(video, Viewing(), settings, 60)] == [1200]
+
+
+def test_live_auto_ellipsis_never_hides_words_or_rewrites_a_human_edit(store, engine):
+    ready(store, 0, "live")
+    store.add_units(
+        VIDEO, [Unit(0, 900, "With"), Unit(900, 4100, "the whole team."), Unit(4300, 5100, "Well…")]
+    )
+    store.add_cues(
+        VIDEO,
+        "ja",
+        [(Unit(0, 4100, "With..."), "全員と……"), (Unit(4300, 5100, "Well…"), "あの…")],
+        "claude:best",
+    )
+    first, second = store.cues(VIDEO, "ja")
+    assert first["text"] == "With the whole team." and first["tr"] == "全員と"
+    assert second["text"] == "Well…" and second["tr"] == "あの…"
+    store.add_cues(VIDEO, "ja", [(Unit(0, 4100, "With..."), "ええと…")], "edited")
+    assert store.cues(VIDEO, "ja")[0]["tr"] == "ええと…"
+
+
+def test_priority_and_translation_windows_follow_the_playhead(store, engine):
+    video = ready(store, 0, "asr")
+    settings = store.settings() | {"asr_ahead_min": 1, "ai_ahead_min": 1, "ai": "auto"}
+    for i in range(3):
+        store.mark_heard(VIDEO, i)
+    store.add_units(VIDEO, [Unit(90000, 94000, "Finally.")])
+    assert engine.next_slot(video, Viewing(pos=0), settings) is None
+    assert engine.next_slot(video, Viewing(pos=30000), settings) == 3
+    assert engine.next_batch(video, Viewing(pos=0), settings, 60) is None
+    assert engine.next_batch(video, Viewing(pos=65000), settings, 1)[0].start == 90000
+
+
+def test_captured_audio_prioritises_the_live_edge_and_catches_up_without_loss(store, engine):
+    store.touch_video(VIDEO)
+    for n in range(30):
+        engine.hear(VIDEO, n * 4000, 1.0, bytes([n]) * 128000)
+    blocks = []
+    while packet := engine._next_live():
+        vid, start, rate, pcm, epoch = packet
+        assert vid == VIDEO and rate == 1 and epoch == 0 and len(pcm) <= 16 * 32000
+        blocks.append((start, pcm))
+    assert blocks[0][0] == 104000 and blocks[1][0] == 0 and len(blocks) == 8
+    assert b"".join(block for _, block in sorted(blocks)) == b"".join(bytes([i]) * 128000 for i in range(30))
+
+
+def test_live_queue_keeps_seeks_silence_rates_and_language_boundaries(store, engine):
+    store.touch_video(VIDEO)
+    for start, rate in [(1000, 1), (3000, 1), (8000, 2), (9000, 1), (10000, 1)]:
+        engine.hear(VIDEO, start, rate, b"\0" * 32000)
+    engine.configure_recognition(VIDEO, {"fixed_lang": "en"})
+    engine.hear(VIDEO, 11000, 1, b"\0" * 32000)
+    packets = []
+    while packet := engine._next_live():
+        _, start, rate, pcm, epoch = packet
+        packets.append((start, rate, len(pcm), epoch))
+    assert sorted(packets) == [
+        (1000, 1, 32000, 0),
+        (3000, 1, 32000, 0),
+        (8000, 2, 32000, 0),
+        (9000, 1, 64000, 0),
+        (11000, 1, 32000, 1),
+    ]
+
+
+def test_live_queue_warning_clears_on_recovery(store, engine):
+    store.touch_video(VIDEO)
+    for n in range(100):
+        engine.hear(VIDEO, n * 1000, 1, b"\0" * 32000)
+    assert "飛ばしました" in engine.status[VIDEO]["backlog"]
+    assert len(engine._audio) == 90
+    engine.listen_live = lambda *args: None
+    engine._pause = engine.stop.set
+    engine._live_loop()
+    assert not engine._audio and "backlog" not in engine.status[VIDEO]

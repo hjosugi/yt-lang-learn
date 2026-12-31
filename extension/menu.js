@@ -63,6 +63,10 @@ for (const button of document.querySelectorAll("[data-list]")) {
 }
 $("open-side").onclick = async () => {
   try {
+    if ($("open-side").getAttribute("aria-pressed") === "true" && chrome.sidePanel.close) {
+      await chrome.sidePanel.close({ tabId: tab.id })
+      return refresh()
+    }
     await chrome.sidePanel.open({ tabId: tab.id })
     await save({ list: "none" })
     window.close()
@@ -73,23 +77,57 @@ $("open-side").onclick = async () => {
 $("open-tab").onclick = async () => {
   chrome.sidePanel.close?.({ tabId: tab.id }).catch(() => {})
   await save({ list: "none" })
-  chrome.tabs.create({ url: `panel.html?tab=${tab.id}` })
+  const open = await panelTab()
+  if (open) await chrome.tabs.update(open.tabId, { active: true })
+  else await chrome.tabs.create({ url: `panel.html?tab=${tab.id}` })
 }
 
 const worker = (type, values = {}) => chrome.runtime.sendMessage({ to: "worker", type, tabId: tab.id, ...values })
 
+$("recognition").ontoggle = () => {
+  if (!$("recognition").open || !state?.videoId) return
+  YtllRecognition.edit($("recognition-edit"), state.videoId, ytllApi, (video, result) => {
+    $("current-recognition").textContent = YtllRecognition.summary(video)
+    $("recognition").open = false
+    $("recognition").querySelector("summary").focus()
+    say(result)
+  })
+}
+
+async function panelTab() {
+  const url = chrome.runtime.getURL(`panel.html?tab=${tab.id}`)
+  const tabs = await chrome.runtime.getContexts({ contextTypes: ["TAB"], documentUrls: [url] })
+  return tabs[0]
+}
+
 async function refresh() {
-  const [current, capture] = await Promise.all([
+  const [current, capture, panel, other, layout] = await Promise.all([
     chrome.tabs.sendMessage(tab.id, { to: "content", type: "state" }).catch(() => null),
     worker("capture-state"),
+    chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"], windowIds: [tab.windowId] }),
+    panelTab(),
+    chrome.sidePanel.getLayout?.().catch(() => null),
   ])
   if (busy) return
   if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value)) say("")
+  if (state?.videoId !== current?.videoId) {
+    $("recognition").open = false
+    $("recognition-edit").replaceChildren()
+  }
   state = current
+  $("recognition").hidden = !state?.hasVideo
+  if (!$("recognition").open) $("current-recognition").textContent = YtllRecognition.summary(state?.status)
   capturing = Boolean(capture?.value)
   $("audio").hidden = !capturing && !ytllNeedsAudio(state)
   $("locations").hidden = $("video-actions").hidden = !state?.hasVideo
-  document.querySelector('[data-list="left"]').textContent = state?.listBelow ? "動画の下" : "動画の横"
+  $("open-side").setAttribute("aria-pressed", String(panel.length > 0))
+  $("open-tab").setAttribute("aria-pressed", String(Boolean(other)))
+  const side = layout?.side
+  const bothLeft = side === "left" && !state?.listBelow
+  document.querySelector('[data-list="left"]').textContent =
+    state?.listBelow ? "動画の下" : bothLeft ? "左サイドバー（動画）" : "左サイドバー"
+  $("open-side").textContent = side === "left" ? (bothLeft ? "左サイドバー（ブラウザ）" : "左サイドバー")
+    : side === "right" ? "右サイドバー" : "ブラウザのサイドバー"
   $("recording").textContent = capturing ? "音声取り込み中" : state?.live ? "ライブ字幕" : "音声から字幕を作る"
   $("recording").classList.toggle("active", capturing)
   $("capture").textContent = capturing ? "取り込みを停止" : "このタブの音声を取り込む"
@@ -99,7 +137,7 @@ async function refresh() {
   $("progress").hidden = !messages.length
   $("status").textContent = messages.join("　")
   if (capturing && capture?.problem) say(capture.status, true)
-  else if (state?.offline && $("server-help").hidden) say("この動画の字幕は再接続待ちです。", true)
+  else if (state?.offline && $("server-help").hidden) say("動画の字幕は自動で再接続します。最大15秒ほどお待ちください。", true)
   else if (state?.status?.messages?.ai) say(state.status.messages.ai, true)
   else if (!state && tab.url?.startsWith("https://www.youtube.com/")) say("ページを再読み込みしてください。")
   else if ($("result").classList.contains("error") && !failure) say("")

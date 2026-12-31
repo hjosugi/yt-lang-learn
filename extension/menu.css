@@ -1,5 +1,8 @@
 html { width: 32rem; max-width: 100%; }
 main { padding: var(--space-3); }
+main.stack { gap: var(--space-2); }
+#current-recognition { display: inline-block; }
+#recognition[open] summary { margin-bottom: var(--space-2); }
 .form-check { margin: 0; min-height: 0; }
 .form-switch { padding: 0; font-size: var(--text-title); font-weight: 600; }
 .form-switch .form-check-input { margin: 0; }

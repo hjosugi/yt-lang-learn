@@ -339,7 +339,9 @@
     const width = host.clientWidth || 640
     ui.frame.classList.toggle("compact", width < 400)
     updateBookmark()
-    const fixed = enabled && settings.placement === "below" && !settings.folded
+    const [startX, endX] = YtllDock.captionSpace(width)
+    const tooNarrow = endX - startX < Math.min(280, width / 2)
+    const fixed = enabled && (settings.placement === "below" || tooNarrow) && !settings.folded
     // On a phone-sized player, squeezing two languages and controls into
     // the frame leaves barely any picture. Use the list's space below it.
     const inline = fixed && width < 640 ? YtllDock.belowPlayer() : null
@@ -355,7 +357,7 @@
     const fontSize = ytllFontSize(settings, height)
     // Grouping and settings invalidate 'shown'. A time tick only moves the active word.
     const key = [active.at(-1)?.start, active.length, height, width, floor, fixed, fitted === video,
-      inline && innerHeight].join("|")
+      inline && innerHeight, startX, endX].join("|")
     ui.stack.classList.toggle("paused", Boolean(video?.paused))
     if (key === shown && (!ui.fittedCue || ui.fittedCue === ui.currentCue)) {
       if (video) wordClock?.(video.currentTime * 1000)
@@ -389,6 +391,7 @@
       return
     }
     YtllCaption.dress(ui.stack, settings)
+    ui.stack.style.maxWidth = fixed ? "" : `min(var(--caption-width), ${endX - startX - 16}px)`
     if (!fixed) {
       ui.stack.style.maxHeight = ""
       ui.stack.style.overflowY = ""
@@ -448,6 +451,18 @@
     // The buttons stay in place: replacing them would end a drag and lose the keyboard focus.
     for (const previous of ui.stack.querySelectorAll(".cue")) previous.remove()
     ui.stack.append(...boxes)
+    // Keep whole neighbouring utterances only. If this page needs to
+    // shrink, fit it again when a different cue becomes current.
+    const fitAroundCurrent = (tooTall) => {
+      if (boxes.length < 2 || !tooTall()) return
+      if (paged) ui.fittedCue = ui.currentCue
+      const index = paged ? active.indexOf(ui.currentCue) : boxes.length - 1
+      let first = 0, last = boxes.length - 1
+      while (first < last && tooTall()) {
+        if (index - first > last - index) boxes[first++].remove()
+        else boxes[last--].remove()
+      }
+    }
     if (fixed) {
       // Wrapped text can exceed the line estimate. Keep the extra room for this
       // layout so the picture doesn't jump back and forth with each sentence.
@@ -456,7 +471,8 @@
         ui.bandSize = needed
         reserveBand(height, fixed, floor, needed, inline)
       }
-      ui.stack.scrollTop = paged ? 0 : boxes.at(-1).offsetTop
+      fitAroundCurrent(() => ui.stack.scrollHeight > ui.stack.clientHeight)
+      ui.stack.scrollTop = 0
       wordClock(video.currentTime * 1000)
       return
     }
@@ -464,19 +480,7 @@
     // Move the stack down or omit old lines before making the current one scrollable.
     const extra = ui.tools.offsetHeight
     const room = Math.max(0, height * 0.98 - floor - 8 - extra)
-    if (paged && boxes.length > 1 && ui.stack.offsetHeight - extra > room) {
-      // Only a page that cannot fit needs reflow when its active cue changes.
-      // Keep the box indices for wordClock, even for detached neighbours.
-      ui.fittedCue = ui.currentCue
-      const index = active.indexOf(ui.currentCue)
-      let first = 0, last = boxes.length - 1
-      while (first < last && ui.stack.offsetHeight - extra > room) {
-        if (index - first > last - index) boxes[first++].remove()
-        else boxes[last--].remove()
-      }
-    } else if (!paged) {
-      while (boxes.length > 1 && ui.stack.offsetHeight - extra > room) boxes.shift().remove()
-    }
+    fitAroundCurrent(() => ui.stack.offsetHeight - extra > room)
     ui.stack.scrollTop = 0
     if (ui.stack.offsetHeight - extra > room) {
       ui.stack.style.maxHeight = (room + extra) + "px"
@@ -486,7 +490,7 @@
     const bottom = Math.min(height - 40, Math.max((height * settings.bottom) / 100, floor + 8))
     ui.stack.style.bottom = Math.min(bottom, Math.max(0, top)) + "px"
     const half = ui.stack.offsetWidth / 2
-    const middle = Math.min(width - half - 8, Math.max(half + 8, (width * settings.x) / 100))
+    const middle = Math.min(endX - half - 8, Math.max(startX + half + 8, (width * settings.x) / 100))
     ui.stack.style.left = `${Math.max(0, middle - half)}px`
     wordClock(video.currentTime * 1000)
   }
@@ -543,6 +547,8 @@
       status = {
         media: state.media,
         lang: state.video.lang,
+        fixed_lang: state.video.fixed_lang,
+        speaker_count: state.video.speaker_count,
         target: state.target,
         source: state.video.source,
         messages: state.status,
@@ -871,13 +877,26 @@
     notice = { text: "", until: 0 }
   }
 
+  // Background tabs may throttle the rendering timer for longer than the
+  // recorder's safety window. The playing video still emits timeupdate.
+  function sendPlayhead(event) {
+    if (!recording || !video || (event && event.target !== video) || !alive() || currentId() !== videoId) return
+    const state = {
+      t: video.currentTime * 1000,
+      wall: Date.now(),
+      rate: video.playbackRate,
+      playing: playing(),
+    }
+    chrome.runtime.sendMessage({ to: "recorder", type: "player", videoId, player: state }).catch(() => {})
+  }
+
   function tick() {
     if (!alive()) return stop() // the extension was reloaded: leave the page as it was
     const id = currentId()
     if (id !== videoId) {
       if (videoId && recording) {
         recording = false
-        chrome.runtime.sendMessage({ to: "worker", type: "capture-stop" }).catch(() => {})
+        chrome.runtime.sendMessage({ to: "worker", type: "capture-stop", videoId }).catch(() => {})
       }
       flush()
       reset(id)
@@ -928,15 +947,7 @@
     advancing = moving
     lastTick = now
     updateReplay(now)
-    if (recording) {
-      const state = {
-        t: video.currentTime * 1000,
-        wall: Date.now(),
-        rate: video.playbackRate,
-        playing: playing(),
-      }
-      chrome.runtime.sendMessage({ to: "recorder", type: "player", videoId, player: state }).catch(() => {})
-    }
+    if (recording) sendPlayhead()
     // Watched time is recorded even while subtitles are hidden: the history is about videos.
     const wait = offline ? 15000 : recording ? 1000 : live || !cues.length ? 2000 : REPORT_MS
     const pos = position()
@@ -1018,6 +1029,7 @@
     endReplay(false)
     lastClip = null
     document.removeEventListener("keydown", onKey, true)
+    document.removeEventListener("timeupdate", sendPlayhead, true)
     removeEventListener("pagehide", flush)
     nativeCaptions.remove()
     clearBand()
@@ -1028,6 +1040,7 @@
   chrome.runtime.onMessage.addListener(onMessage)
   chrome.storage.onChanged.addListener(onStorage)
   document.addEventListener("keydown", onKey, true)
+  document.addEventListener("timeupdate", sendPlayhead, true)
   addEventListener("pagehide", flush)
   chrome.storage.local.get("settings").then((saved) => {
     settings = ytllSettings(saved.settings)

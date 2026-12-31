@@ -14,6 +14,8 @@ def save(store, video_id: str, starts) -> None:
 
 
 def starts(store, video_id: str, start: int = 0, end: int = 1 << 60) -> set[int]:
+    if store.row("SELECT 1 FROM recognition WHERE video_id=? AND speaker_count=1", video_id):
+        return set()
     return {
         row["start"]
         for row in store.rows(
@@ -97,7 +99,8 @@ def annotate(store, video_id: str, cues: list[dict]) -> list[dict]:
     for cue in cues:
         if cue["start"] in begins:
             cue["turn"] = True
-    if not names(store, video_id):
+    labels, membership = _voices(store, video_id)
+    if not labels:
         return cues
     voices = store.tuples(
         "SELECT start,end,speaker FROM voices WHERE video_id=? AND end>? AND start<? ORDER BY start",
@@ -116,6 +119,7 @@ def annotate(store, video_id: str, cues: list[dict]) -> list[dict]:
                 break
             shared = min(end, cue["end"]) - max(start, cue["start"])
             if shared > 0:
+                speaker = membership.get(speaker, speaker)
                 shares[speaker] = shares.get(speaker, 0) + shared
         if shares:
             speaker = max(shares, key=shares.get)
@@ -124,10 +128,51 @@ def annotate(store, video_id: str, cues: list[dict]) -> list[dict]:
     return cues
 
 
+def _voices(store, video_id):
+    """Cluster the whole video, never force every person into each short sample.
+    Keep original ids and names so a user can change the count and undo it.
+    """
+    video = store.row(
+        "SELECT rev,coalesce(speaker_count,0) AS n FROM videos LEFT JOIN recognition ON id=video_id WHERE id=?",
+        video_id,
+    )
+    if not video or video["n"] == 1:
+        return {}, {}
+    count = video["n"]
+
+    def cluster():
+        voices = store.rows(
+            "SELECT id,name,print FROM speakers WHERE video_id=? ORDER BY name='',heard_ms DESC,id", video_id
+        )
+        if len(voices) < 2:
+            return {}, {}
+        labels = {r["id"]: r["name"] for r in voices}
+        if not count or len(voices) <= count:
+            return {k: labels[k] or f"話者 {k}" for k in sorted(labels)}, {}
+
+        import numpy as np
+
+        # Begin with named voices. Among the others take the clearest
+        # distinct voices first, then attach each fragment to its nearest one.
+        vectors = np.stack([np.frombuffer(row["print"], dtype="<f4") for row in voices])
+        vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-9)
+        scores = vectors @ vectors.T
+        centers = [i for i, row in enumerate(voices) if labels[row["id"]]][:count] or [0]
+        while len(centers) < count:
+            nearest = scores[:, centers].max(axis=1)
+            centers.append(min((i for i in range(len(voices)) if i not in centers), key=nearest.__getitem__))
+        mapping = {
+            row["id"]: voices[i if i in centers else centers[scores[i, centers].argmax()]]["id"]
+            for i, row in enumerate(voices)
+        }
+        representatives = sorted(set(mapping.values()))
+        return {k: labels[k] or f"話者 {i}" for i, k in enumerate(representatives, 1)}, mapping
+
+    return store.memo(("speakers", video_id, video["rev"], count), cluster)
+
+
 def names(store, video_id: str) -> dict[int, str]:
-    """Speakers by number. Empty while only one voice is known: a label would say nothing."""
-    rows = store.rows("SELECT id,name FROM speakers WHERE video_id=? ORDER BY id", video_id)
-    return {row["id"]: row["name"] or f"話者 {row['id']}" for row in rows} if len(rows) > 1 else {}
+    return _voices(store, video_id)[0]
 
 
 def rename(store, video_id: str, speaker: int, name: str) -> dict[int, str]:

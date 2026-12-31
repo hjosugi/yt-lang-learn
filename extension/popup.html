@@ -76,7 +76,7 @@
     </label>
     <fieldset>
       <legend>字幕一覧</legend>
-      <label class="field">左の一覧の幅 <output name="listWidth-value"></output>
+      <label class="field">左サイドバーの幅 <output name="listWidth-value"></output>
         <input class="form-range" type="range" name="listWidth" min="260" max="960" step="1" aria-describedby="list-limit">
       </label>
       <p class="note" id="list-limit">画面の半分まで広がります。</p>
@@ -174,6 +174,7 @@
   <section id="video" role="tabpanel" aria-labelledby="tab-video" hidden>
     <p id="title">YouTube の動画を開いてください</p>
     <div id="controls" class="stack tight" hidden>
+      <div id="recognition-edit"></div>
       <button type="button" class="btn btn-outline-secondary" id="read">今の場面の字幕を読む</button>
       <button type="button" class="btn btn-outline-secondary" id="practice">この動画で練習する</button>
       <button type="button" class="btn btn-outline-secondary" id="complete">最後まで字幕を作る</button>
@@ -201,5 +202,6 @@
 <script src="timing.js"></script>
 <script src="shared.js"></script>
 <script src="caption.js"></script>
+<script src="recognition.js"></script>
 <script src="popup.js"></script>
 </html>

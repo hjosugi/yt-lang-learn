@@ -1,5 +1,5 @@
 import { action, api, clock, day, el, link, main, modal, say, watch } from "./app.js"
-import { resumeAt, thumbnail, videoMenu } from "./videos.js"
+import { resumeAt, thumbnail, videoMenu, recognitionButton } from "./videos.js"
 import { transport, stopSound, icon, passagePlayer, selectedSpan, spokenText } from "./player.js"
 import { phraseButton } from "./scenes.js"
 import { reader } from "./reader.js"
@@ -550,6 +550,7 @@ export async function practice(id, mode = "practice", at = null) {
               true,
             )
           : null,
+        recognitionButton(video, true),
         videoMenu(
           video,
           () => {
@@ -590,6 +591,12 @@ export async function practice(id, mode = "practice", at = null) {
     }[state] || "この動画にはまだ字幕がありません。"
     const detail = message && !/^字幕の取得に失敗しました。?$/.test(message) && !label.startsWith(message)
     place.append(el("p", {}, label, detail ? "　" + message : ""))
+    if (data.previous_captions) {
+      place.append(action("言語を自動に戻して以前の字幕を読む", async () => {
+        await api("/api/videos/" + id + "/recognition", {fixed_lang: ""})
+        if (place.isConnected) await practice(id, mode, at)
+      }))
+    }
     if (active) {
       place.append(el("a", { href: "#exports" }, "作成状況を開く"))
       waitForCaptions(id, mode, at, place)

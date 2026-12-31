@@ -585,3 +585,24 @@ def test_video_export_uses_selected_destination_and_queues_only_when_enabled(por
     assert len(files) == 1 and files[0]["path"] == str(folder / "section.mp4")
     assert not files[0]["enabled"] and not files[0]["expires"]
     assert (folder / "full.mkv").exists()
+
+
+def test_recognition_per_video_survives_restart_and_rejects_invalid_input(port, tmp_path):
+    path = f"/api/videos/{VIDEO}/recognition"
+    assert call(port, "POST", path, {"speaker_count": 3})[0] == 400
+    for vid in [VIDEO, "bbbbbbbbbbb"]:
+        call(port, "POST", f"/api/videos/{vid}/watch", {"pos": 0, "duration": 600})
+    for bad in [None, -1, 25, 2.5, "2", True]:
+        assert call(port, "POST", path, {"fixed_lang": "ja", "speaker_count": bad})[0] == 400
+    for bad in [None, "zz", [], 1]:
+        assert call(port, "POST", path, {"fixed_lang": bad})[0] == 400
+    assert call(port, "GET", path)[1]["fixed_lang"] == ""
+    assert call(port, "POST", path, {"fixed_lang": "en", "speaker_count": 2})[1]["rebuilding"]
+    assert not call(port, "POST", path, {"fixed_lang": "en"})[1]["rebuilding"]
+    with closing(Store(tmp_path / "ytll.db")) as reopened:
+        assert reopened.video(VIDEO)["fixed_lang"] == "en" and reopened.video(VIDEO)["speaker_count"] == 2
+        assert (
+            not reopened.video("bbbbbbbbbbb")["fixed_lang"]
+            and not reopened.video("bbbbbbbbbbb")["speaker_count"]
+        )
+    assert call(port, "POST", path, {"speaker_count": 0})[1]["fixed_lang"] == "en"

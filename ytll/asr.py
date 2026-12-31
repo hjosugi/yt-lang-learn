@@ -91,13 +91,15 @@ def _loops(words: list[Word]):
             yield first, after
 
 
-def _decode(model, samples, lang=None, *, retry=False):
+def _decode(model, samples, lang=None, *, retry=False, live=False):
     segments, info = model.transcribe(
         samples,
-        temperature=0.0 if retry else [0.0, 0.4],
+        # Avoid a second full decode on music or uncertain live audio.
+        # _repair still checks individual repetitions and dropped phrases.
+        temperature=0.0 if retry or live else [0.0, 0.4],
         language=lang,
         beam_size=2 if retry else 1,
-        no_repeat_ngram_size=8 if retry else 0,
+        no_repeat_ngram_size=8 if retry or live else 0,
         vad_filter=True,
         word_timestamps=True,
         condition_on_previous_text=False,
@@ -111,7 +113,7 @@ def _decode(model, samples, lang=None, *, retry=False):
     return words, info
 
 
-def _repair(model, samples, words, info):
+def _repair(model, samples, words, info, fixed_lang=None):
     """Retry only broken audio, without forcing the language of the previous speaker."""
     duration = len(samples) * 1000 // RATE
     spans = list(_loops(words))
@@ -140,7 +142,7 @@ def _repair(model, samples, words, info):
         offset = max(0, start - 700) if end - start < 8000 else start
         clip = samples[offset * RATE // 1000 : (end + 400) * RATE // 1000]
         try:
-            retry, _ = _decode(model, clip, retry=True)
+            retry, _ = _decode(model, clip, fixed_lang, retry=True)
         except (RuntimeError, ValueError):
             # An optional second pass must not take down the rest of the slot.
             continue
@@ -177,13 +179,15 @@ class Listener:
         except Exception:
             pass
 
-    def words(self, samples, model: str, lang: str = "", scale: float = 1.0) -> tuple[list[Word], str, float]:
+    def words(
+        self, samples, model: str, lang: str = "", scale: float = 1.0, *, fixed=False, live=False
+    ) -> tuple[list[Word], str, float]:
         """Words with times in ms from the start of `samples`; `scale` is the playback rate."""
         with self._lock:
             self._load(model)
             engine = self._models[model]
-            words, info = _decode(engine, samples, base_lang(lang) or None)
-            words = _repair(engine, samples, words, info)
+            words, info = _decode(engine, samples, base_lang(lang) or None, live=live)
+            words = _repair(engine, samples, words, info, base_lang(lang) if fixed else None)
             scaled = []
             for word in words:
                 start, end = round(word.start * scale), round(word.end * scale)

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import (
     __version__,
+    ai,
     allowance,
     coach,
     drive,
@@ -34,6 +35,7 @@ from . import (
     reader,
     review,
     search,
+    speakers,
     textindex,
     timing,
     translations,
@@ -61,6 +63,7 @@ PAGES = {
     "/theme.css": ("theme.css", "text/css; charset=utf-8"),
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
+    "/recognition.js": ("recognition.js", "text/javascript; charset=utf-8"),
     "/voices.js": ("voices.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
     "/scenes.js": ("scenes.js", "text/javascript; charset=utf-8"),
@@ -86,6 +89,7 @@ SHARED = {
     "connection.js",
     "timing.js",
     "voices.js",
+    "recognition.js",
 }
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -362,6 +366,24 @@ class Handler(BaseHTTPRequestHandler):
         self.app.archive.enqueue(video)  # Also repair missing jobs on a retried snapshot.
         return {"accepted": accepted}
 
+    def recognition(self, video: str) -> dict:
+        rebuild = self.command == "POST" and self.engine.configure_recognition(video, self._body())
+        if rebuild:
+            self.app.archive.retry(video)
+        found = self._video(video)
+        settings = self.store.settings()
+        return {
+            **{
+                k: found[k]
+                for k in ("lang", "automatic_lang", "fixed_lang", "speaker_count", "live", "source")
+            },
+            "languages": list(ai.NAMES),
+            "limit": speakers.LIMIT,
+            "voices": settings["speakers"] == "on",
+            "asr": settings["asr"] != "off",
+            "rebuilding": rebuild,
+        }
+
     def retry(self, video: str) -> dict:
         self._body()
         self._video(video)
@@ -436,6 +458,13 @@ class Handler(BaseHTTPRequestHandler):
             timing.scene(self.store, card)
         return {
             "video": found,
+            "previous_captions": bool(
+                self.store.row(
+                    "SELECT 1 FROM caption_versions WHERE video_id=? AND lang=?",
+                    video,
+                    found["automatic_lang"],
+                )
+            ),
             "usage": video_usage.report(self.store, video) if view == "visits" else None,
             "offline": bool(self.store.media(video)),
             "cards": cards,
@@ -477,7 +506,20 @@ class Handler(BaseHTTPRequestHandler):
         answer = {
             "rev": found["rev"],
             "target": target,
-            "video": {k: found[k] for k in ("id", "title", "channel", "duration", "lang", "live", "source")},
+            "video": {
+                k: found[k]
+                for k in (
+                    "id",
+                    "title",
+                    "channel",
+                    "duration",
+                    "lang",
+                    "live",
+                    "source",
+                    "fixed_lang",
+                    "speaker_count",
+                )
+            },
             "status": self.engine.status.get(video, {}),
             "media": bool(self.store.media(video)),
         }
@@ -867,6 +909,8 @@ ROUTES = tuple(
         ("GET", r"/api/exports/drive", Handler.drive_status),
         ("POST", r"/api/exports/choose", Handler.choose_folder),
         ("POST", V + "/export", Handler.export),
+        ("GET", V + "/recognition", Handler.recognition),
+        ("POST", V + "/recognition", Handler.recognition),
         ("POST", V + "/retry", Handler.retry),
         ("POST", V + "/cancel", Handler.cancel_captions),
         ("POST", r"/api/exports/(?P<job>\d{1,12})/cancel", Handler.cancel_export),

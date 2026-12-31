@@ -160,3 +160,21 @@ def test_zero_length_loop_has_no_audio_to_decode_again():
     model = Decoder([Word(9000, 9000, "あ、")] * 18)
     assert hear(model, 9)[0] == []
     assert len(model.calls) == 1
+
+
+def test_repair_keeps_the_language_the_viewer_specified():
+    model = Decoder([Word(0, 1000, "First")], [Word(250, 550, " continue")])
+    listener = Listener()
+    listener._models["base"] = model
+    words, lang, _ = listener.words(np.zeros(12 * RATE), "base", "en", fixed=True)
+    assert lang == "en" and words[-1].text == " continue"
+    assert [options["language"] for _, options in model.calls] == ["en", "en"]
+
+
+def test_live_decoding_avoids_full_fallback_passes():
+    listener = Listener()
+    model = Decoder([Word(0, 500, "Hello")])
+    listener._models["base"] = model
+    listener.words(np.zeros(3 * RATE), "base", "en", live=True)
+    options = model.calls[0][1]
+    assert options["temperature"] == 0.0 and options["no_repeat_ngram_size"] == 8

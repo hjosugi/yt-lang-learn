@@ -100,7 +100,7 @@ def test_finished_asr_deletes_only_its_own_temp_file(app, tmp_path, monkeypatch)
     folder.mkdir()
     app.store.set_video(V, duration=20, source="asr")
     monkeypatch.setattr("ytll.engine.read_pcm", lambda *args: None)
-    monkeypatch.setattr(app.engine.listener, "words", lambda *args: ([], "en", 1.0))
+    monkeypatch.setattr(app.engine.listener, "words", lambda *args, **kwargs: ([], "en", 1.0))
     temp = folder / (V + ".webm")
     temp.write_bytes(b"temporary")
     app.engine.listen_slot(app.store.video(V), 0, temp, "base")
@@ -318,7 +318,7 @@ def test_live_gap_filling_preserves_existing_words_and_time(app, tmp_path, monke
     monkeypatch.setattr(
         app.engine.listener,
         "words",
-        lambda *args: (
+        lambda *args, **kwargs: (
             [Word(0, 80, "before"), Word(100, 180, "repeat"), Word(200, 250, "after")],
             "en",
             0.99,

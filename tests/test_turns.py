@@ -134,3 +134,39 @@ def test_languages_can_be_left_out_of_the_history(store):
     assert left == ["tab:old-view", "takeout:x"]
     with pytest.raises(ValueError):
         store.update_settings({"history_skip": "日本語"})
+
+
+def test_limit_groups_the_same_voice_and_keeps_names_when_changed_back(store):
+    from ytll.engine import Engine, Viewing
+
+    engine = Engine(store)
+    for i, vector in enumerate([voice(1), voice(0, 1), voice(0, 0, 1)]):
+        speakers.link(store, VIDEO, i * 5000, {"segments": [[0, 4900, 0]], "prints": {0: vector}})
+    store.run("UPDATE speakers SET print=? WHERE id=3", voice(1, 0, 0.1).astype("<f4").tobytes())
+    turns.rename(store, VIDEO, 3, "Ann")
+    turns.rename(store, VIDEO, 2, "Bob")
+
+    def annotated():
+        return turns.annotate(store, VIDEO, [{"start": i, "end": i + 2000} for i in (0, 5000, 10000)])
+
+    turns.save(store, VIDEO, {5000})
+    engine.configure_recognition(VIDEO, {"speaker_count": 2})
+    assert [r["speaker"] for r in annotated()] == [3, 2, 3]
+    assert turns.names(store, VIDEO) == {2: "Bob", 3: "Ann"}
+    engine.configure_recognition(VIDEO, {"speaker_count": 1})
+    assert not turns.names(store, VIDEO) and not any("turn" in c or "speaker" in c for c in annotated())
+    assert engine.next_voice_slot(store.video(VIDEO), Viewing(), store.settings()) is None
+    engine.configure_recognition(VIDEO, {"speaker_count": 0})
+    assert [r["speaker"] for r in annotated()] == [1, 2, 3]
+    assert annotated()[1]["turn"] and turns.names(store, VIDEO)[3] == "Ann"
+
+
+def test_similar_distinct_voices_can_fill_the_specified_count_across_live_blocks(store):
+    from ytll.engine import Engine
+
+    Engine(store).configure_recognition(VIDEO, {"speaker_count": 2})
+    ann = voice(1)
+    bob = voice(0.77, 0.63)
+    for i, sample in enumerate([ann, ann, bob, ann, bob]):
+        speakers.link(store, VIDEO, i * 4000, {"segments": [[0, 3200, 0]], "prints": {0: sample}})
+    assert store.tuples("SELECT speaker FROM voices ORDER BY start") == [(1,), (1,), (2,), (1,), (2,)]

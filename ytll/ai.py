@@ -334,7 +334,9 @@ def cue_prompt(
         f"at most about {limit} characters. Never reorder. Every line number belongs to exactly one result. "
         'A line marked "new speaker" always begins a new result.\n'
         "2. Fix punctuation, capitals and obvious recognition mistakes. Keep the speaker's wording, "
-        "slang and fillers that carry meaning. Do not paraphrase or censor.\n"
+        "slang and fillers that carry meaning. Do not paraphrase or censor. "
+        "Keep all spoken words, even at a chunk boundary. Never shorten the transcript or translation "
+        "with an ellipsis. Translate a partial clause as far as it goes without inventing an ending.\n"
         + (
             "If the last lines stop in the middle of a sentence that context_after continues, leave out "
             "that unfinished sentence; it will be sent again with the rest.\n"

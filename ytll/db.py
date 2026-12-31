@@ -11,6 +11,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import contextmanager
 from operator import itemgetter
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from . import models, quality, textindex, translations, turns
 from .env import folder
-from .text import Unit, base_lang
+from .text import Unit, base_lang, join_text
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(
@@ -26,6 +27,13 @@ CREATE TABLE IF NOT EXISTS videos(
   duration INTEGER NOT NULL DEFAULT 0, lang TEXT NOT NULL DEFAULT '', live TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT '', checked_at INTEGER NOT NULL DEFAULT 0,
   tracks TEXT NOT NULL DEFAULT '{}', added_at INTEGER NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS recognition(
+  video_id TEXT PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  fixed_lang TEXT NOT NULL, automatic_lang TEXT NOT NULL, speaker_count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS caption_versions(
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, lang TEXT NOT NULL,
+  source TEXT NOT NULL, checked_at INTEGER NOT NULL, captions BLOB NOT NULL,
+  PRIMARY KEY(video_id,lang)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS translation_usage(
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, job INTEGER NOT NULL,
   provider TEXT NOT NULL, batches INTEGER NOT NULL, windows TEXT NOT NULL, updated INTEGER NOT NULL,
@@ -167,6 +175,31 @@ CHOICES = {
 OPTIONAL = {"history_skip": 200, "git_dir": 400, "subtitle_dir": 4096, "video_dir": 4096, "hermes_host": 100}
 HOST = re.compile(r"(?:[a-z0-9_][\w.-]*@)?[a-z0-9][\w.-]*", re.ASCII | re.IGNORECASE)  # never an ssh option
 UNKNOWN = "und"  # the language of a video nobody could tell
+
+ELLIPSIS = re.compile(r"…+|\.{3,}|。{3,}")
+
+
+def _complete_text(cue, raw, lang):
+    """Restore words lost to an automatic abbreviation, never change human punctuation."""
+    start, end, text, tr, engine = cue
+    if not raw or raw[0][0] != start or engine in ("youtube", "edited"):
+        return cue
+    original = [row[2] for row in raw]
+    if any(ELLIPSIS.search(line) for line in original):
+        return cue
+    # A trailing mark at the end of a live chunk is not part of the audio.
+    # Keep corrections unless they shorten or omit the actual transcript.
+    complete = join_text(original, lang)
+    plain = ELLIPSIS.sub("", text).strip()
+    if (
+        not plain
+        or ELLIPSIS.search(text.rstrip("….。"))
+        or len(plain) < len(complete)
+        and complete.casefold().startswith(plain.casefold())
+    ):
+        plain = complete
+    return start, end, plain, re.sub(r"(?:…+|\.{3,}|。{3,})$", "", tr).strip() or tr, engine
+
 
 NEW_WATCH_AFTER = 30 * 60  # seconds without a report before the same video counts as a new viewing
 
@@ -402,7 +435,12 @@ class Store:
             self.run("DELETE FROM archive_jobs WHERE video_id=?", video_id)
 
     def video(self, video_id: str) -> dict | None:
-        found = self.row("SELECT * FROM videos WHERE id=?", video_id)
+        found = self.row(
+            "SELECT v.*, coalesce(r.fixed_lang,'') AS fixed_lang, coalesce(r.speaker_count,0) AS speaker_count,"
+            " CASE WHEN r.fixed_lang<>'' THEN r.automatic_lang ELSE v.lang END AS automatic_lang"
+            " FROM videos v LEFT JOIN recognition r ON r.video_id=v.id WHERE v.id=?",
+            video_id,
+        )
         if found:
             found["tracks"] = json.loads(found["tracks"])
         return found
@@ -599,6 +637,8 @@ class Store:
                     ORDER BY {ordering[order]} LIMIT ?3 OFFSET ?4
                 )
                 SELECT s.*,
+                     COALESCE((SELECT fixed_lang FROM recognition WHERE video_id=s.id),'') AS fixed_lang,
+                     COALESCE((SELECT speaker_count FROM recognition WHERE video_id=s.id),0) AS speaker_count,
                      (SELECT drive_id FROM drive_videos d WHERE d.video_id=s.id AND d.uploaded>0
                        ORDER BY d.uploaded DESC,d.id DESC LIMIT 1) AS drive_id,
                      COALESCE((SELECT last_pos FROM watches WHERE video_id=s.id ORDER BY last_at DESC,id DESC LIMIT 1),0) AS last_pos,
@@ -758,11 +798,19 @@ class Store:
         )
         merged: list[tuple] = []
         index, count = 0, len(done)
-        for unit in units:
+        lang = None
+        for pos, unit in enumerate(units):
             while index < count and done[index][1] <= unit[0]:
                 merged.append(done[index])
                 index += 1
             if index < count and done[index][0] <= unit[0]:
+                if done[index][0] == unit[0] and ELLIPSIS.search(done[index][2]):
+                    after = pos + 1
+                    while after < len(units) and units[after][0] < done[index][1]:
+                        after += 1
+                    if lang is None:
+                        lang = (self.video(video_id) or {}).get("lang", "")
+                    done[index] = _complete_text(done[index], units[pos:after], lang)
                 continue
             merged.append((*unit, "", ""))
         merged.extend(done[index:])
@@ -786,15 +834,54 @@ class Store:
             )
         ]
 
+    # Exactly the data replaced by drop_subtitles. A failed download or a
+    # change of mind must not cost the user the transcript they had before.
+    _caption_columns = {
+        "units": "start,end,text",
+        "word_times": "start,end,token,source",
+        "cues": "target,start,end,text,tr,engine",
+        "heard": "slot",
+        "coaching": "start,target,phrase,context,nuance,hint",
+        "turns": "start",
+    }
+
+    def switch_captions(self, video: dict, lang: str) -> bool:
+        """Swap archive transcripts atomically. Return True if one needs to be fetched."""
+        vid = video["id"]
+        with self.transaction():
+            if video["source"] or self.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", vid):
+                data = {
+                    table: self.tuples(f"SELECT {columns} FROM {table} WHERE video_id=?", vid)
+                    for table, columns in self._caption_columns.items()
+                }
+                self.run(
+                    "INSERT OR REPLACE INTO caption_versions VALUES(?,?,?,?,?)",
+                    vid,
+                    video["lang"],
+                    video["source"],
+                    video["checked_at"],
+                    zlib.compress(json.dumps(data, ensure_ascii=False).encode(), 1),
+                )
+            self.drop_subtitles(vid)
+            self.set_video(vid, lang=lang)
+            previous = self.row("SELECT * FROM caption_versions WHERE video_id=? AND lang=?", vid, lang)
+            if not previous:
+                return True
+            data = json.loads(zlib.decompress(previous["captions"]))
+            for table, columns in self._caption_columns.items():
+                marks = ",?" * len(columns.split(","))
+                self._db.executemany(
+                    f"INSERT INTO {table}(video_id,{columns}) VALUES(?{marks})",
+                    ((vid, *row) for row in data[table]),
+                )
+            self.set_video(vid, source=previous["source"], checked_at=previous["checked_at"])
+            self.run("DELETE FROM caption_versions WHERE video_id=? AND lang=?", vid, lang)
+            return False
+
     def drop_subtitles(self, video_id: str) -> None:
         self.many(
             [
-                ("DELETE FROM units WHERE video_id=?", video_id),
-                ("DELETE FROM word_times WHERE video_id=?", video_id),
-                ("DELETE FROM cues WHERE video_id=?", video_id),
-                ("DELETE FROM heard WHERE video_id=?", video_id),
-                ("DELETE FROM coaching WHERE video_id=?", video_id),
-                ("DELETE FROM turns WHERE video_id=?", video_id),
+                *((f"DELETE FROM {table} WHERE video_id=?", video_id) for table in self._caption_columns),
                 ("UPDATE videos SET source='', checked_at=0, rev=rev+1 WHERE id=?", video_id),
             ]
         )

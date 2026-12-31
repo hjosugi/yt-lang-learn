@@ -31,6 +31,10 @@
     <span id="recording" role="status"></span>
     <button type="button" class="btn btn-outline-secondary" id="capture"></button>
   </div>
+  <details id="recognition" hidden>
+    <summary>この動画の言語・話者数　<span class="note" id="current-recognition"></span></summary>
+    <div id="recognition-edit"></div>
+  </details>
   <p id="result" role="status" hidden></p>
   <fieldset class="stack tight" id="quick">
     <div class="bar apart">
@@ -61,9 +65,9 @@
   <fieldset id="locations" hidden>
     <legend>字幕の一覧を開く</legend>
     <div class="places">
-      <button type="button" class="btn btn-outline-secondary" data-list="left">動画の横</button>
+      <button type="button" class="btn btn-outline-secondary" data-list="left">左サイドバー</button>
       <button type="button" class="btn btn-outline-secondary" data-list="inside">動画内</button>
-      <button type="button" class="btn btn-outline-secondary" id="open-side">サイドパネル</button>
+      <button type="button" class="btn btn-outline-secondary" id="open-side">右サイドバー</button>
       <button type="button" class="btn btn-outline-secondary" id="open-tab">別タブ</button>
     </div>
   </fieldset>
@@ -79,5 +83,6 @@
 </main>
 <script src="shared.js"></script>
 <script src="connection.js"></script>
+<script src="recognition.js"></script>
 <script src="menu.js"></script>
 </html>

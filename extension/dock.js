@@ -250,7 +250,7 @@ const YtllDock = (() => {
 
   // The minimum width of the in-picture list leaves no room for the
   // subtitle controls on a phone. Keep the preference for a wider window.
-  const belowOnly = () => innerWidth < 640 && !document.fullscreenElement
+  const belowOnly = () => innerWidth < NARROW && !document.fullscreenElement
 
   /** Called on every tick: `player` is null while no video is open. */
   function show(next, player) {
@@ -285,5 +285,13 @@ const YtllDock = (() => {
     return place === "left" && innerWidth < NARROW && !document.fullscreenElement ? root : null
   }
 
-  return { show, remove, belowPlayer, belowOnly, narrow: () => innerWidth < NARROW }
+  // Reserve the wider side of the player for captions, even while resizing.
+  function captionSpace(width) {
+    if (place !== "inside" || !box || settings.listFolded) return [0, width]
+    const left = box.offsetLeft
+    const right = left + box.offsetWidth
+    return left >= width - right ? [0, left] : [right, width]
+  }
+
+  return { show, remove, belowPlayer, belowOnly, captionSpace, narrow: () => innerWidth < NARROW }
 })()

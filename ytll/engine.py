@@ -21,6 +21,7 @@ WATCHING = 90  # seconds after the last report that a video still counts as bein
 RECHECK = 12 * 3600  # look again for subtitles of a video that had none
 BEHIND_MS = 45_000  # what was just said is still worth translating: people jump back a little
 MAX_TRIES = 2
+LIVE_BATCH = 16 * 32_000  # up to 16 seconds of 16 kHz mono s16le already waiting, never wait to fill it
 FIRST_LINES = 6  # translated on their own when there is nothing yet for what is being said
 
 
@@ -57,7 +58,9 @@ class Engine:
         self._first_pending: dict[str, float] = {}
         self._recent_audio = deque(maxlen=128)
         self._speech_hint: dict[str, tuple[str, int]] = {}
-        self._audio: queue.Queue = queue.Queue(maxsize=30)
+        self._audio: deque = deque(maxlen=90)
+        self._captured_at = float("-inf")
+        self._catch_up = False
         self._lock = threading.RLock()
         self._wake = threading.Condition()
         self.stop = threading.Event()
@@ -164,6 +167,50 @@ class Engine:
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
             self._model_retry = 0
 
+    def configure_recognition(self, video_id: str, changes: dict) -> bool:
+        """Override only this video. Keep the live timeline, which cannot be downloaded again."""
+        if not changes or changes.keys() - {"fixed_lang", "speaker_count"}:
+            raise ValueError("言語か話者数を指定してください")
+        with self._lock, self.store.transaction():
+            video = self.store.video(video_id)
+            if not video:
+                raise ValueError("その動画はまだ開いていません")
+            lang = changes.get("fixed_lang", video["fixed_lang"])
+            count = changes.get("speaker_count", video["speaker_count"])
+            if not isinstance(lang, str) or (lang and lang not in ai_module.NAMES):
+                raise ValueError("話している言語を選んでください")
+            if type(count) is not int or not 0 <= count <= speakers.LIMIT:
+                raise ValueError(f"話者数は自動または1〜{speakers.LIMIT}人です")
+            changed = lang != video["fixed_lang"]
+            if not changed and count == video["speaker_count"]:
+                return False
+            self.store.run(
+                "INSERT OR REPLACE INTO recognition VALUES(?,?,?,?)",
+                video_id,
+                lang,
+                video["automatic_lang"],
+                count,
+            )
+            self.store.bump(video_id)
+            if not changed:
+                return False
+            live = video["live"] in ("is_live", "is_upcoming", "post_live") or (
+                video["source"] == "live" and not video["live"]
+            )
+            desired = lang or video["automatic_lang"]
+            rebuild = False
+            if live:
+                self.store.set_video(video_id, lang=lang)
+            elif desired != video["lang"]:
+                rebuild = self.store.switch_captions(video, desired)
+            self._epoch[video_id] = self._epoch.get(video_id, 0) + 1
+            self._speech_hint.pop(video_id, None)
+            self._first_pending.pop(video_id, None)
+            self.status.pop(video_id, None)
+            self.retry(video_id)
+        self.wake()
+        return rebuild
+
     def fetching(self, video_id: str) -> bool:
         with self._lock:
             return video_id in self._fetching
@@ -179,6 +226,9 @@ class Engine:
         with self._lock:
             self._epoch[video_id] = self._epoch.get(video_id, 0) + 1
             self.views.pop(video_id, None)
+            self._audio = deque(
+                (item for item in self._audio if item[0] != video_id), maxlen=self._audio.maxlen
+            )
             self.status.pop(video_id, None)
             self._first_pending.pop(video_id, None)
             self._speech_hint.pop(video_id, None)
@@ -188,14 +238,38 @@ class Engine:
 
     def hear(self, video_id: str, start: int, rate: float, pcm: bytes) -> None:
         """Sound captured from the tab: 16 kHz mono s16le that began at `start` in the video."""
-        if self._audio.full():
-            self._say(video_id, "asr", "音声認識が追いつかないため、一部を飛ばしました")
-            try:
-                self._audio.get_nowait()
-            except queue.Empty:
-                pass
-        self._audio.put((video_id, start, rate, pcm, self._epoch.get(video_id, 0)))
+        with self._lock:
+            self._captured_at = time.monotonic()
+            if len(self._audio) == self._audio.maxlen:
+                self._say(self._audio[0][0], "backlog", "音声認識が追いつかないため、一部を飛ばしました")
+            self._audio.append((video_id, start, rate, pcm, self._epoch.get(video_id, 0)))
         self.wake()
+
+    def _next_live(self):
+        """Keep the current conversation visible while catching up on a burst.
+        A single decode of contiguous PCM is cheaper than re-running Whisper
+        for every short block. Never cross a seek, pause gap, rate or language change.
+        """
+        with self._lock:
+            if not self._audio:
+                return None
+            recent = len(self._audio) >= 4 and not self._catch_up
+            self._catch_up = recent
+            take = self._audio.pop if recent else self._audio.popleft
+            video, start, rate, pcm, epoch = take()
+            while self._audio:
+                vid, at, speed, chunk, revision = self._audio[-1 if recent else 0]
+                if (vid, speed, revision) != (video, rate, epoch) or len(pcm) + len(chunk) > LIVE_BATCH:
+                    break
+                gap = start - at - len(chunk) * rate / 32 if recent else at - start - len(pcm) * rate / 32
+                if abs(gap) > 150:
+                    break
+                take()
+                if recent:
+                    start, pcm = at, chunk + pcm
+                else:
+                    pcm += chunk
+            return video, start, rate, pcm, epoch
 
     def wake(self) -> None:
         with self._wake:
@@ -266,11 +340,19 @@ class Engine:
                 tracks = {"manual": sorted(look.manual), "auto": bool(look.auto), "chat": look.has_chat}
                 self.store.set_video(video_id, live=look.live, tracks=tracks, checked_at=now())
                 video = self.store.video(video_id)
+                if video["fixed_lang"]:
+                    look.lang = video["fixed_lang"]
                 if look.lang and not video["source"]:
                     self.store.set_video(video_id, lang=look.lang)
                 if not video["lang"]:
                     self.store.drop_unwanted_views(video_id)
             spoken = look.spoken_track()
+            if (
+                spoken
+                and video["fixed_lang"]
+                and base_lang(spoken[0].partition(":")[2]) != video["fixed_lang"]
+            ):
+                spoken = None
             if not spoken or not spoken[1]:
                 if thorough or epoch != self._epoch.get(video_id, 0):
                     return False
@@ -377,21 +459,30 @@ class Engine:
     def _listen_loop(self) -> None:
         """A slow archive download must not block the captured sound of a live tab."""
         while not self.stop.is_set():
-            if not self._audio.empty() or not self._listen_ahead():
+            # A background 30-second archive decode shares the listener's lock.
+            # Leave it free between live packets, even when the queue briefly drains.
+            if self._audio or time.monotonic() - self._captured_at < 5 or not self._listen_ahead():
                 self._pause()
 
     def _live_loop(self) -> None:
         while not self.stop.is_set():
-            try:
-                video_id, start, rate, pcm, epoch = self._audio.get_nowait()
-            except queue.Empty:
+            packet = self._next_live()
+            if not packet:
                 self._pause()
                 continue
+            video_id, start, rate, pcm, epoch = packet
             try:
-                if epoch == self._epoch.get(video_id, 0):
-                    self.listen_live(video_id, start, rate, pcm)
+                if epoch != self._epoch.get(video_id, 0):
+                    continue
+                self.listen_live(video_id, start, rate, pcm)
+                with self._lock:
+                    if epoch != self._epoch.get(video_id, 0):
+                        continue
+                    pending = sum(len(p[3]) for p in self._audio if p[0] == video_id and p[4] == epoch)
+                    delay = pending // 32_000
+                    self._say(video_id, "backlog", f"音声認識中（残り約{delay}秒分）" if delay >= 5 else "")
             except Exception as error:
-                self._say(video_id, "asr", f"音声認識のエラー: {error}")
+                self._say(video_id, "backlog", f"音声認識のエラー: {error}")
 
     def _recognised_language(self, video, lang, sure, words):
         """Wait for a second agreeing speech segment when a short clip is inconclusive."""
@@ -411,6 +502,13 @@ class Engine:
             return lang
         return ""
 
+    def _recognize(self, video, samples, model, rate=None):
+        fixed = video["fixed_lang"]
+        words, lang, sure = self.listener.words(
+            samples, model, fixed or video["lang"], rate or 1.0, fixed=bool(fixed), live=rate is not None
+        )
+        return words, fixed or lang, sure
+
     def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes) -> None:
         import numpy as np
 
@@ -429,7 +527,7 @@ class Engine:
         model = settings["asr_model"]
         if model == "auto":
             model = FAST
-        words, lang, sure = self.listener.words(samples, model, video["lang"], rate)
+        words, lang, sure = self._recognize(video, samples, model, rate)
         shifted = [Word(w.start + start, w.end + start, w.text) for w in words]
         with self._lock, self.store.transaction():
             current = self.store.video(video_id)
@@ -452,7 +550,12 @@ class Engine:
                 if known
                 else "原文を表示中です。翻訳する言語を判定しています。",
             )
-        if settings["speakers"] == "on" and 0.9 <= rate <= 1.1 and not self._heard_live.full():
+        if (
+            settings["speakers"] == "on"
+            and current["speaker_count"] != 1
+            and 0.9 <= rate <= 1.1
+            and not self._heard_live.full()
+        ):
             self._heard_live.put((video_id, epoch, start, samples))
         self.wake()
 
@@ -562,7 +665,8 @@ class Engine:
     def next_voice_slot(self, video: dict, view: Viewing, settings: dict) -> int | None:
         """The next minute in which voices are told apart: what is being said, then what follows."""
         if (
-            not video["duration"]
+            video.get("speaker_count") == 1
+            or not video["duration"]
             or not video["source"]
             or video["live"] in ("is_live", "is_upcoming", "post_live")
         ):
@@ -673,10 +777,13 @@ class Engine:
     def listen_slot(self, video: dict, slot: int, audio, model: str) -> None:
         video_id = video["id"]
         epoch = self._epoch.get(video_id, 0)
+        video = self.store.video(video_id)
+        if not video:
+            return
         begin = slot * SLOT_MS
         lead = min(begin, MARGIN_MS)
         samples = read_pcm(audio, begin - lead, lead + SLOT_MS + MARGIN_MS)
-        words, lang, sure = self.listener.words(samples, model, video["lang"])
+        words, lang, sure = self._recognize(video, samples, model)
         shifted = [Word(w.start + begin - lead, w.end + begin - lead, w.text) for w in words]
         # A word belongs to the slot its middle falls in, so the margins never repeat it.
         inside = [w for w in shifted if begin <= (w.start + w.end) // 2 < begin + SLOT_MS]
@@ -784,6 +891,14 @@ class Engine:
             patience = 6 if video["source"].startswith("live") or batch[0].start < view.pos + 20_000 else 40
             if time.monotonic() - since < patience:
                 return None
+            # A live PCM block can end in mid-sentence. Translate the finished
+            # sentences now and let the trailing clause meet the next block.
+            # Always release a lone fragment, even when the stream stops.
+            if video["source"] == "live" and not SENTENCE_END.search(batch[-1].text):
+                for i in range(len(batch) - 1, 0, -1):
+                    if SENTENCE_END.search(batch[i - 1].text) or batch[i].start - batch[i - 1].end >= 1000:
+                        batch = batch[:i]
+                        break
         self._first_pending.pop(video_id, None)
         return batch
 

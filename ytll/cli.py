@@ -19,7 +19,7 @@ Description=yt-lang-learn (YouTube の2言語字幕と履歴)
 ExecStart={python} -m ytll serve
 Environment=PATH={path}
 Restart=on-failure
-Nice=10
+Nice=0
 
 [Install]
 WantedBy=default.target

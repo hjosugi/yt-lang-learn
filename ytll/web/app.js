@@ -536,7 +536,7 @@ async function showSettings() {
       el("p.note", {}, "テストでは見本の1文を送信し、サービスの利用枠を使います。適用後は再生中の字幕を送信します。"))
     translation.append(el("div.bar", {}, test, retry, reset))
     if (ai !== "local") translation.append(
-      number("ai_ahead_min", "何分先まで訳すか", 60, "再生位置からの分数です。変更するとすぐに保存します。"))
+      number("ai_ahead_min", "何分先まで訳すか", 60, "再生が進むと訳す範囲も先に進みます。変更はすぐに保存します。"))
     checkStatus()
   }
   if (draft.ai === "local" && !supportsLocal(settings)) {
@@ -648,7 +648,7 @@ async function showSettings() {
         base: "速さ優先",
         tiny: "最軽量",
       }, el("span", {id: "asr-model-note"})),
-      number("asr_ahead_min", "優先して認識する範囲（分）", 60, "再生位置からこの分数だけ先までを優先し、その後に残りを処理します。"),
+      number("asr_ahead_min", "優先して認識する範囲（分）", 60, "再生が進むと優先範囲も先に進みます。その後、残りの字幕を作ります。タブの音声取り込みに時間制限はありません。"),
     ),
     destinations,
     saving,
@@ -751,7 +751,7 @@ const PAGES = {
   settings: showSettings,
 }
 
-async function open() {
+export async function open() {
   clearClips()
   page.abort()
   page = new AbortController()
