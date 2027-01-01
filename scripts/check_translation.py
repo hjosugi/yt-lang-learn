@@ -16,6 +16,11 @@ EXAMPLES = [
     ("Meet my wife.", "Glory, right?"),
     ("My computer froze.", "It crashed."),
     ("The car went off the road.", "It crashed."),
+    ("Wanna play with us?", "I'm down."),
+    ("Can you revive me?", "I'm down."),
+    ("It's your birthday.", "I got you some flowers."),
+    ("The concert is tomorrow.", "She got me two tickets."),
+    ("Where is he?", "I dunno why he left."),
 ]
 
 

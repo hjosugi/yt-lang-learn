@@ -214,7 +214,7 @@ function showApiChoice() {
     const remote = $("api-choice").value === "openai";
     $("capture").textContent = remote ? "OpenAI に送信して開始" : "このPCで開始";
     $("api-live").hidden = !remote;
-    $("recording").textContent = disconnected ? "字幕の接続待ち" : "このPC（Whisper）";
+    $("recording").textContent = disconnected ? "字幕の接続待ち" : "このPCで認識";
 }
 $("api-choice").onchange = () => {
     override = $("api-choice").value === "openai" ? "openai" : "local";

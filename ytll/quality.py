@@ -30,9 +30,9 @@ def name(provider: str, level: str) -> str:
 
 
 def mark_drafts(rows, settings):
-    """Mark display copies only. A local translation is final in local-only mode."""
+    """Keep polling and grouping information separate from the words the viewer reads."""
     if settings["ai"] not in ("local", "off"):
         for row in rows:
             if row["tr"] and row["engine"] in ("local", LOCAL, "preview"):
-                row["draft"] = True
+                row["updating"] = True
     return rows

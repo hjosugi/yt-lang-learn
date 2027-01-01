@@ -26,6 +26,8 @@
   let lastTick = 0
   let lastPos = 0
   let lastReport = 0
+  let lastCheck = 0
+  let reportedPos = 0
   let reporting = false
   let recording = false
   let shown = ""
@@ -527,17 +529,22 @@
     }
   }
 
-  async function report() {
+  async function report(readOnly = false) {
     if (reporting || !videoId || !video || inAd()) return
     reporting = true
-    lastReport = Date.now()
+    lastCheck = Date.now()
     const id = videoId
     const sessionAtRequest = viewing
     try {
       const pos = position()
-      const body = { pos, visible: settings.count, ...details(), ...cumulative() }
-      if (viewing) viewing.metadata = { title: body.title, channel: body.channel, duration: body.duration }
-      const path = `/api/videos/${id}/watch?near=${pos}${rev === null ? "" : `&rev=${rev}`}`
+      let body
+      if (!readOnly) {
+        lastReport = lastCheck
+        reportedPos = pos
+        body = { pos, visible: settings.count, ...details(), ...cumulative() }
+        if (viewing) viewing.metadata = { title: body.title, channel: body.channel, duration: body.duration }
+      }
+      const path = `/api/videos/${id}${readOnly ? "" : "/watch"}?near=${pos}${rev === null ? "" : `&rev=${rev}`}`
       const state = await ytllApi(path, body)
       if (id !== videoId) return
       offline = false
@@ -553,6 +560,7 @@
         speaker_count: state.video.speaker_count,
         target: state.target,
         source: state.video.source,
+        translating: state.translating,
         messages: state.status,
         speakers: state.speakers ?? status.speakers ?? {},
       }
@@ -570,7 +578,7 @@
       else if (!cues.length && news.length && news.join() !== before) say(news.at(-1))
     } catch (error) {
       if (id !== videoId) return
-      if (viewing && viewing === sessionAtRequest) viewing.reported = -1
+      if (!readOnly && viewing && viewing === sessionAtRequest) viewing.reported = -1
       if (!offline) say(error.message, 8)
       offline = true
     } finally {
@@ -877,6 +885,7 @@
     watched = 0
     lastPos = 0
     lastReport = 0
+    lastCheck = reportedPos = 0
     shown = ""
     notice = { text: "", until: 0 }
   }
@@ -955,14 +964,19 @@
     // Watched time is recorded even while subtitles are hidden: the history is about videos.
     const pos = position()
     const current = groups[ytllIndexAt(groups, pos)]
-    const updating = current?.draft && pos <= current.end + 2000 && !status.messages?.ai
+    const updating = current?.updating && pos <= current.end + 2000 && !status.messages?.ai
     const wait = offline ? 15000 : recording || updating ? 1000 : live || !cues.length ? 2000 : REPORT_MS
     const moved = captionRange && (pos < captionRange[0] || pos >= captionRange[1])
     if (moved || (captionRange && pos > captionRange[1] - 25000)) {
       rev = null
       if (moved && !offline && !reporting && !inAd()) report()
     }
-    if (Date.now() - lastReport >= wait) report()
+    const since = Date.now() - lastReport
+    const jumped = !video.seeking && (pos < reportedPos - 2000 || pos > reportedPos + 25000)
+    if (since >= wait || (!offline && jumped && since >= 375)) report()
+    // While the viewer is waiting, check the revision without recording a second watch.
+    else if (!offline && !document.hidden && settings.on && settings.target &&
+      (updating || status.translating) && Date.now() - lastCheck >= 375) report(true)
     draw()
   }
 

@@ -134,6 +134,8 @@ def test_real_batch_path_counts_the_provider_used_and_keeps_cancelled_work(store
         )
 
     monkeypatch.setattr(ai.subprocess, "run", run)
+    monkeypatch.setattr(ai.cli_stream, "run", lambda provider, args, *rest: run(args))
+    monkeypatch.setattr(ai.subprocess, "Popen", lambda *a, **k: pytest.fail("Unexpected external command"))
     engine.want_all(VIDEO)
     job = engine._watched()[0][1].job
     engine.want_all(VIDEO)

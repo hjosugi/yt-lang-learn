@@ -479,7 +479,9 @@ class Handler(BaseHTTPRequestHandler):
             "offline": bool(self.store.media(video)),
             "cards": cards,
             "muse": muse.packet(muse.for_video(self.store, video, cards)) if cards else "",
-            "caption_job": self.store.row("SELECT state,message FROM archive_jobs WHERE video_id=?", video),
+            "caption_job": self.app.archive.describe(
+                self.store.row("SELECT state,message FROM archive_jobs WHERE video_id=?", video), found
+            ),
             "has_captions": bool(self.store.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", video)),
             "visits": self.store.row("SELECT COUNT(*) AS n FROM watches WHERE video_id=?", video)["n"],
             "sessions": self.store.rows(
@@ -513,7 +515,9 @@ class Handler(BaseHTTPRequestHandler):
         """Status, and the subtitles only when they changed since revision `rev`."""
         found = self._video(video)
         target = self.engine.target(found)
+        active = self.engine.meter.active
         answer = {
+            "translating": bool(active and active[0] == video),
             "rev": found["rev"],
             "target": target,
             "video": {

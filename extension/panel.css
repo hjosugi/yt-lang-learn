@@ -1,5 +1,7 @@
 /* The list beside or inside the video. Its text follows the size chosen in the panel. */
-header { position: sticky; top: 0; z-index: 1; display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-3);
+/* Focusing a control in the header must not scroll the transcript back to the top. */
+body { overflow-anchor: none; }
+header { position: fixed; inset: 0 0 auto; z-index: 1; display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-3);
   background: var(--paper); border-bottom: 1px solid var(--line); }
 h1 { font-size: var(--text-body); line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 2; overflow: hidden; }
@@ -7,8 +9,18 @@ h1 { font-size: var(--text-body); line-height: 1.5; display: -webkit-box; -webki
 header .switch { border-bottom: 0; }
 header .bar { gap: var(--space-1) var(--space-3); }
 header .note { margin: 0; }
+#toggle-tools { display: flex; align-items: center; gap: var(--space-2); margin-inline-start: auto;
+  border: 0; border-radius: var(--bs-border-radius-sm); background: none; color: var(--ink);
+  font-size: var(--text-note); min-height: 2.5rem; padding: var(--space-1) var(--space-2); }
+#toggle-tools:hover, #toggle-tools:focus-visible { background: var(--raised); }
+#toggle-tools::after { content: ""; width: .55em; height: .55em; flex: none;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-20%) rotate(45deg); }
+#toggle-tools[aria-expanded="true"]::after { transform: translateY(20%) rotate(225deg); }
 #status:empty { display: none; }
 #status.alert-text { color: var(--red-text); }
+#tools:has(#follow:disabled) :is(label, #review) { display: none; }
+.save-note, .save-error { grid-column: 1 / -1; }
+.save-error { color: var(--red-text); }
 .form-check { margin: 0; min-height: 0; }
 
 ol > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 var(--space-2); align-items: start;
@@ -25,7 +37,6 @@ button.voice-name:hover { text-decoration: underline; text-underline-offset: .2e
 .rename { display: flex; gap: var(--space-2); padding-block: var(--space-1); }
 .words p { line-height: 1.5; }
 .words .tr { color: var(--quiet); }
-.tr .draft { font-size: var(--text-note); font-weight: 700; margin-inline-end: var(--space-1); white-space: nowrap; }
 .save { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; padding: 0;
   border: 0; border-radius: var(--bs-border-radius-sm); color: var(--quiet); background: transparent; }
 .save svg { inline-size: 1.25rem; }
@@ -41,6 +52,7 @@ li[aria-current] .when::before { content: "▶ " / "再生中 "; }
 #pager, #phrase-pager { justify-content: center; padding: var(--space-3); }
 #phrase-note { padding: var(--space-3); }
 #phrase-note:empty { display: none; }
+#phrase-more { display: block; margin: var(--space-3) auto; }
 /* Measured in the size of the text, so large type changes the layout as a narrow panel does. */
 main { container: list / inline-size; }
 @container list (width < 28rem) {
@@ -57,4 +69,3 @@ main { container: list / inline-size; }
   #phrase-list .words { grid-row: 2; grid-column: 1 / -1; }
   #list .words > :is(.voice-name, .rename) { grid-area: auto / 1 / auto / -1; }
 }
-@media (max-height: 26rem), (max-width: 16rem) { header { position: static; } }

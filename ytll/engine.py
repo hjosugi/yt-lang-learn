@@ -16,13 +16,19 @@ from .db import Store, data_dir, now
 from .live_audio import LiveQueue, Packet
 from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
 from .video_usage import Meter
-from .youtube import Look, YouTubeError, cached_audio, download_audio
+from .youtube import TAB_AUDIO, Look, YouTubeError, cached_audio, download_audio, membership_required
 
 WATCHING = 90  # seconds after the last report that a video still counts as being watched
 RECHECK = 12 * 3600  # look again for subtitles of a video that had none
 BEHIND_MS = 45_000  # what was just said is still worth translating: people jump back a little
 MAX_TRIES = 2
 FIRST_LINES = 6  # translated on their own when there is nothing yet for what is being said
+LIVE_INTERVAL = 8  # between starts, including the time spent waiting for the previous answer
+FRAGMENT_WAIT = 2  # a single unfinished clause may still gain a few words
+
+
+def _streaming(video):
+    return video["source"].startswith("live") or video["live"] in ("is_live", "is_upcoming", "post_live")
 
 
 @dataclass
@@ -58,6 +64,7 @@ class Engine:
         self._fetching: set[str] = set()
         self._tries: dict[tuple, int] = {}
         self._first_pending: dict[str, float] = {}
+        self._live_sent: dict[str, float] = {}
         self._scenes: dict[str, subtitle_context.Scene] = {}
         self._previews: dict[tuple[str, str], list] = {}
         self._recent_audio = deque(maxlen=128)
@@ -280,7 +287,9 @@ class Engine:
             packet = Packet(video_id, start, rate, pcm, self._epoch.get(video_id, 0), session)
             dropped = self._audio.append(packet, delivery)
             if dropped:
-                self._say(dropped, "backlog", "音声認識が追いつかないため、一部を飛ばしました")
+                hours, rest = divmod(dropped.start // 1000, 3600)
+                at = f"{hours}:{rest // 60:02}:{rest % 60:02}"
+                self._say(dropped.video_id, "backlog", f"音声認識が追いつかず、{at} の音声を飛ばしました。")
         self.wake()
 
     def _next_live(self):
@@ -372,11 +381,7 @@ class Engine:
             if not spoken or not spoken[1]:
                 if thorough or epoch != self._epoch.get(video_id, 0):
                     return False
-                self._say(
-                    video_id,
-                    "subs",
-                    "YouTube に字幕がありません" + ("。保存済みの字幕を使います" if video["source"] else ""),
-                )
+                self._say(video_id, "subs", "")
                 return getattr(look, "quick", False) and not look.live.startswith(("is_", "post_"))
             source, units = spoken
             word_times = getattr(look, "last_words", [])
@@ -409,6 +414,9 @@ class Engine:
                 self._say(video_id, "asr", "")
             self._clear_audio(video_id)
         except Exception as error:
+            if membership_required(error):
+                self._require_tab(video_id, epoch)
+                return False
             if not thorough and epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
                 self.store.set_video(video_id, checked_at=now())
                 self._say(
@@ -424,6 +432,19 @@ class Engine:
                     self._fetching.discard(video_id)
             self.wake()
         return False
+
+    def _require_tab(self, video_id, epoch):
+        with self._lock:
+            video = self.store.video(video_id)
+            if video and epoch == self._epoch.get(video_id, 0):
+                self.store.set_video(
+                    video_id, checked_at=now(), tracks=video["tracks"] | {"members_only": True}
+                )
+                self._say(video_id, "asr", "")
+                self._say(video_id, "subs", "メンバー限定です。" + TAB_AUDIO)
+
+    def _tab_only(self, video):
+        return video.get("tracks", {}).get("members_only") and not self.store.media(video["id"])
 
     # ---- listening -------------------------------------------------------------------
 
@@ -444,6 +465,7 @@ class Engine:
         """The next 30 seconds to listen to: from the playhead on, then the rest if wanted."""
         if (
             video["id"] in self._fetching
+            or self._tab_only(video)
             or video["live"] in ("is_live", "is_upcoming", "post_live")
             or not video["checked_at"]
         ):
@@ -521,9 +543,12 @@ class Engine:
 
     def _recognize(self, video, samples, model, rate=None):
         fixed = video["fixed_lang"]
-        words, lang, sure = self.listener.words(
+        result = self.listener.words(
             samples, model, fixed or video["lang"], rate or 1.0, fixed=bool(fixed), live=rate is not None
         )
+        if result is None:
+            return None
+        words, lang, sure = result
         speech_usage.local(self.store, samples)
         return words, fixed or lang, sure
 
@@ -540,15 +565,19 @@ class Engine:
                 result = speech.transcribe(
                     self.store, packet.pcm, video["fixed_lang"], packet.rate, active=active
                 )
-                return result, False
+                return result, None
             except ValueError as exc:
                 with self._lock:
                     if active():
                         self._api_capture = None
                         self._say(packet.video_id, "speech_api", f"{exc} このPCでの認識に切り替えました。")
         if model == "auto":
+            if base_lang(video["fixed_lang"] or video["lang"]) in ("en", "ja"):
+                result = self._recognize(video, samples, "sensevoice", packet.rate)
+                if result is not None:
+                    return result, "sensevoice"
             model = FAST
-        return self._recognize(video, samples, model, packet.rate), True
+        return self._recognize(video, samples, model, packet.rate), "whisper"
 
     def listen_live(self, video_id: str, start: int, rate: float, pcm: bytes, session: str = "") -> None:
         """Recognize one block synchronously, with the same checks as the live queue."""
@@ -566,11 +595,13 @@ class Engine:
                 return
             settings = self.store.settings()
             video = self.store.touch_video(video_id)
+            if video["tracks"].get("members_only"):
+                self._say(video_id, "subs", "")
             if video["source"] and not video["source"].startswith(("asr", "live")):
                 self._say(video_id, "capture", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
                 return
         samples = from_s16(np.frombuffer(packet.pcm, dtype="<i2"))
-        (words, lang, sure), timed = self._transcribe_live(packet, video, samples, settings["asr_model"])
+        (words, lang, sure), source = self._transcribe_live(packet, video, samples, settings["asr_model"])
         shifted = [Word(w.start + start, w.end + start, w.text) for w in words]
         with self._lock, self.store.transaction():
             current = self.store.video(video_id)
@@ -584,13 +615,14 @@ class Engine:
                 self._say(video_id, "capture", "音声は届いています。聞き取れる話し声を待っています。")
                 return
             known = self._recognised_language(current, lang, sure, words)
-            self._fill_gaps(video_id, shifted, lang, timed=timed)
+            self._fill_gaps(video_id, shifted, lang, source=source)
             if not current["source"]:
                 self.store.set_video(video_id, source="live")
             self._say(
                 video_id,
                 "capture",
-                "再生中の音声から字幕を作っています"
+                {"sensevoice": "SenseVoice", "whisper": "Whisper", None: "OpenAI API"}[source]
+                + " で字幕を作っています"
                 if known
                 else "原文を表示中です。翻訳する言語を判定しています。",
             )
@@ -603,7 +635,7 @@ class Engine:
             self._heard_live.put((video_id, epoch, start, samples))
         self.wake()
 
-    def _fill_gaps(self, video_id, words, lang, *, timed=True):
+    def _fill_gaps(self, video_id, words, lang, *, source="whisper"):
         """Keep existing live captions when a longer archive or a replay overlaps them."""
         if not words:
             return
@@ -637,8 +669,8 @@ class Engine:
         groups.extend(to_units(pending, lang))
         if groups:
             self.store.add_units(video_id, groups)
-            if timed:
-                timing.save(self.store, video_id, added, "whisper")
+            if source:
+                timing.save(self.store, video_id, added, source)
 
     def _listen_ahead(self) -> bool:
         settings = self.store.settings()
@@ -669,6 +701,8 @@ class Engine:
                     self.listen_slot(video, slot, audio, choose_model(settings["asr_model"], lead))
             except Exception as error:
                 video = self.store.video(video_id)
+                if membership_required(error):
+                    return True
                 if not video or (video["source"] and not video["source"].startswith(("asr", "live"))):
                     continue  # subtitles arrived meanwhile, and the sound was no longer needed
                 key = (video_id, "asr", slot)
@@ -702,8 +736,14 @@ class Engine:
 
         with self._lock:
             lock = self._sound_locks.setdefault(video_id, threading.Lock())
+            epoch = self._epoch.get(video_id, 0)
         with lock:  # recognition and speakers may want the same file at the same time
-            return download_audio(video_id, data_dir() / "audio", progress)
+            try:
+                return download_audio(video_id, data_dir() / "audio", progress)
+            except YouTubeError as error:
+                if membership_required(error):
+                    self._require_tab(video_id, epoch)
+                raise
 
     # ---- speakers --------------------------------------------------------------------
 
@@ -711,6 +751,7 @@ class Engine:
         """The next minute in which voices are told apart: what is being said, then what follows."""
         if (
             video.get("speaker_count") == 1
+            or self._tab_only(video)
             or not video["duration"]
             or not video["source"]
             or video["live"] in ("is_live", "is_upcoming", "post_live")
@@ -942,31 +983,37 @@ class Engine:
             return None
         if local:
             return batch
-        growing = (
-            video["live"] in ("is_live", "is_upcoming", "post_live")
-            or self.next_slot(video, view, settings) is not None
+        now = time.monotonic()
+        watching = view.seen and now - view.seen < WATCHING
+        live = _streaming(video)
+        growing = (live and (watching or video["live"] in ("is_live", "is_upcoming", "post_live"))) or (
+            self.next_slot(video, view, settings) is not None
         )
+        urgent = watching and (live or batch[0].start <= view.pos + 6000)
         if growing and len(batch) < min(size, 30):
-            # More is on its way. Wait a little for whole sentences, less when we are already late.
-            since = self._first_pending.setdefault(video_id, time.monotonic())
-            patience = 6 if video["source"].startswith("live") or batch[0].start < view.pos + 20_000 else 40
-            # With drafts already visible, let tiny batches collect one more audio block.
-            if (
-                patience == 6
-                and len(batch) < 3
-                and not self.store.pending_units(video_id, target, batch[0].start, batch[-1].start + 1)
-            ):
-                patience = 10
-            if time.monotonic() - since < patience:
+            since = self._first_pending.setdefault(video_id, now)
+            if urgent:
+                # Send the first complete sentence immediately. Don't add another
+                # waiting period when the CLI has already spent it translating.
+                if live and now - self._live_sent.get(video_id, -LIVE_INTERVAL) < LIVE_INTERVAL:
+                    return None
+                if not any(SENTENCE_END.search(u.text) for u in batch) and now - since < FRAGMENT_WAIT:
+                    return None
+            elif now - since < (6 if live or batch[0].start < view.pos + 20_000 else 40):
                 return None
             # A live PCM block can end in mid-sentence. Translate the finished
             # sentences now and let the trailing clause meet the next block.
             # Always release a lone fragment, even when the stream stops.
-            if video["source"] == "live" and not SENTENCE_END.search(batch[-1].text):
+            if live and not SENTENCE_END.search(batch[-1].text):
                 for i in range(len(batch) - 1, 0, -1):
                     if SENTENCE_END.search(batch[i - 1].text) or batch[i].start - batch[i - 1].end >= 1000:
                         batch = batch[:i]
                         break
+        if urgent and not live and len(batch) > 12:
+            # A provider that only returns a complete message must not hold the
+            # visible sentence behind up to 160 lines. Keep full batches for read-ahead.
+            cut = next((i for i in range(8, 13) if SENTENCE_END.search(batch[i - 1].text)), 12)
+            batch = batch[:cut]
         self._first_pending.pop(video_id, None)
         return batch
 
@@ -1053,12 +1100,15 @@ class Engine:
                 continue
             batch = self.next_batch(video, view, settings, ai_module.BATCH[names[0]])
             if batch:
+                if settings["ai"] != "local" and _streaming(video):
+                    self._live_sent[video_id] = time.monotonic()
                 self.translate(video, batch, settings["ai"], job=view.job if view.everything else 0)
                 return True
             self._retire(video_id, video, view, settings)
         return False
 
     def _forget_translation(self, video_id):
+        self._live_sent.pop(video_id, None)
         self._scenes.pop(video_id, None)
         self.ai.forget(video_id)
         for key in list(self._previews):
@@ -1096,7 +1146,7 @@ class Engine:
 
         def preview(text):
             nonlocal last_preview
-            if text and time.monotonic() - last_preview < 0.6:
+            if text and time.monotonic() - last_preview < 0.15:
                 return
             partial = ai_module.completed_prefix(text, batch, video["lang"], changes) if text else []
             if text and not partial:
@@ -1135,7 +1185,7 @@ class Engine:
                 level,
                 settings=settings,
                 on_start=lambda provider: self.meter.start(video_id, job, provider),
-                on_text=preview if len(batch) > 1 else None,
+                on_text=preview,
                 cache_video=video_id,
                 cache_if=lambda result: all(
                     any(c.start <= u.start < c.end for c, _ in result[0]) for u in batch
@@ -1213,9 +1263,7 @@ class Engine:
         for part in (whole[:cut], whole[cut:]):
             if not part:
                 continue
-            previous = []
-            if len(part) == 1:
-                previous = self.store.units(video_id, max(0, part[0].start - 9000), part[0].start)
+            previous = self.store.units(video_id, max(0, part[0].start - 9000), part[0].start)
             try:
                 result = self.japanese.nearby(part, previous[-1] if previous else None)
             except AIError as error:

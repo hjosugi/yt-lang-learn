@@ -129,7 +129,6 @@ export async function reader(root, video, offline, at) {
   const id = video.id
   function translation(node, item) {
     YtllTime.paint(node, item.tr || "—", [], search.value.trim())
-    if (item.draft && item.tr) node.prepend(el("strong", { lang: "ja" }, "仮訳　"))
   }
   const fromHistory = new URLSearchParams(location.hash.split("?")[1]).get("q")?.slice(0, 160)
   const search = el("input.form-control", {
@@ -195,7 +194,6 @@ export async function reader(root, video, offline, at) {
       const slot = current.item.instances?.[current.item.occurrence] ?? current.item
       slot.notes = item.notes = [...(item.notes || []), note]
       slot.tr = item.tr = note.translation || item.tr
-      if (note.translation) slot.draft = item.draft = false
       translation(current.row.querySelector(".translated"), item)
       updateSelection(selection)
     } finally {

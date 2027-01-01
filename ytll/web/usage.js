@@ -32,7 +32,7 @@ function role(ai, provider) {
 }
 
 export function speechUsage(signal, direct = false) {
-  const area = el("section.stack.tight")
+  const area = el("section.stack.tight.speech-section")
   const duration = (seconds) => {
     if (!seconds) return "0秒"
     if (seconds < 1) return "1秒未満"
@@ -65,7 +65,7 @@ export function speechUsage(signal, direct = false) {
       const table = el("table.speech-usage", {"aria-label":"音声認識の使用量"},
         el("thead", {}, el("tr", {}, ...["項目", "今日", "今月（今日を含む）"].map(label => el("th", {scope:"col"}, label)))),
         el("tbody", {},
-          row("Whisper（このPC）", data => duration(data.local_seconds)),
+          row("このPC（無料）", data => duration(data.local_seconds)),
           row("OpenAI API（成功分）", data => duration(data.api_seconds)),
           row("API 推定料金", data => cost(data.usd)),
           row("API 成功", data => data.calls.toLocaleString("ja-JP") + "回"),
@@ -73,8 +73,8 @@ export function speechUsage(signal, direct = false) {
           month.unconfirmed ? row("API 応答待ち・未確認", data => data.unconfirmed.toLocaleString("ja-JP") + "回（" + duration(data.pending_seconds) + "）") : null))
       const stamp = new Date().toLocaleTimeString("ja-JP", {hour:"2-digit",minute:"2-digit",second:"2-digit"})
       body.replaceChildren(table,
-        el("p.note", {}, date + " " + stamp + " 時点。このPCで記録を始めてからの処理時間です。再処理とテストを含みます。"),
-        el("p.note", {}, "このPCの Whisper は無料です。OpenAI の料金は " + model + " の成功分を音声1時間あたり " +
+        el("p.note", {}, date + " " + stamp + " 時点。認識した音声の長さには再処理とテストを含みます。このPCの欄は SenseVoice と Whisper の合計です。"),
+        el("p.note", {}, "OpenAI の料金は " + model + " の成功分を音声1時間あたり " +
           Number((usd_per_minute * 60).toFixed(4)) + "米ドルで概算しています（特典適用前）。",
           month.unconfirmed ? "応答未確認分は課金が不明のため含みません。" : "", " ",
           el("a", {href:"https://platform.openai.com/usage", target:"_blank", rel:"noreferrer"}, "OpenAI の使用量を開く")))
@@ -92,7 +92,8 @@ export function speechUsage(signal, direct = false) {
 
 export function planUsage(providers, ai, syncTranslator) {
   const { signal } = onPage()
-  const direct = location.hash === "#settings/usage"
+  const planOnly = location.hash === "#settings/plan"
+  const direct = planOnly || location.hash === "#settings/usage"
   const results = el("div.quota-results.stack", { hidden: true })
   const checked = el("span.note", { role: "status" })
   const refresh = action("使用率を確認", () => {
@@ -107,9 +108,9 @@ export function planUsage(providers, ai, syncTranslator) {
   }
   const section = direct
     ? el("section.usage.stack", {}, el("div.bar.apart", {},
-        el("h2", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
+        el(planOnly ? "h1" : "h2", {}, title), el("a", { href: "#settings/translation", onclick: remember }, "翻訳の設定")), controls, results)
     : el("fieldset.usage", {}, el("legend", {}, title), controls, results)
-  if (direct) section.prepend(speechUsage(signal, true))
+  if (direct && !planOnly) section.prepend(speechUsage(signal, true))
   let entries = []
   let expiry, lastCheck, draft, pending
   const warning = el("p.failed", { role: "status", hidden: true })
@@ -286,40 +287,57 @@ export function planUsage(providers, ai, syncTranslator) {
 export const providers = { claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", muse: "Muse Code" }
 
 export function usageNote() {
-  return el("p.note", {}, "翻訳の前後で比べたアカウント全体の使用率です。同じ時間に他のアプリで使った分も含みます。")
+  return el("p.note", {},
+    "翻訳の前後で、アカウント全体の使用率を比較しています。ほかのアプリの利用も含みます。",
+    "たとえば10%から14%なら＋4ポイントです。少量の利用では数値が変わらないことがあります。")
 }
 
 function increase(points) {
-  if (points === 0) return "表示上の変化なし"
-  return (points < 0.1 ? "0.1ポイント未満" : "+" + Number(points.toFixed(1)) + "ポイント")
+  return points < 0.1 ? "0.1ポイント未満の増加" : "＋" + Number(points.toFixed(1)) + "ポイント"
 }
 
 export function usageLines(groups) {
-  return el("ul", {}, ...groups.map(({ provider, batches, windows }) => {
-    const changes = Object.entries(windows).map(([label, { points, measured }]) =>
-      label + " " + increase(points) + (measured < batches ? "（計測できた分のみ）" : ""))
-    return el("li", {}, providers[provider] + "　", changes.join("　") || "使用率を比較できませんでした")
+  return el("ul.translation-usage", {}, ...groups.map(({ provider, batches, windows }) => {
+    const entries = Object.entries(windows)
+    const measured = new Set(entries.map(([, item]) => item.measured))
+    const common = measured.size === 1 ? entries[0][1].measured : null
+    const head = el("div.bar", {}, el("strong", {}, providers[provider] || provider),
+      "翻訳依頼 " + batches + "回",
+      common !== null && common < batches ? el("span.note", {}, "うち" + common + "回分を計測") : null)
+    if (!entries.length) return el("li", {}, head, el("p.note", {}, "使用率を取得できませんでした"))
+    const same = []
+    const changed = []
+    for (const [label, { points, measured }] of entries) {
+      const period = ({ "5時間": "5時間枠", "週間": "週間枠" })[label] || label
+      const count = common === null && measured < batches ? "（" + measured + "回分を計測）" : ""
+      if (points === 0 && !count) same.push(period)
+      else changed.push(el("span", {}, period + " " + (points ? increase(points) : "前後で同じ値") + count))
+    }
+    if (same.length) changed.push(el("span.note", {}, same.join("・") + "の使用率は翻訳前後で同じ値でした"))
+    return el("li", {}, head, el("div.bar", {}, ...changed))
   }))
 }
 
 export function videoUsage({ total, latest, started }) {
   return el("section.stack.tight", {},
-    el("div.bar.apart", {}, el("h2", {}, "この動画の字幕翻訳中の使用率の変化"),
-      el("a", { href: "#settings/usage" }, "プランの残りを確認")),
+    el("div.bar.apart", {}, el("h2", {}, "この動画の翻訳依頼とプラン使用率"),
+      el("a", { href: "#settings/plan" }, "プラン全体の使用率")),
     usageNote(),
-    el("strong", {}, "動画の合計"), usageLines(total),
+    usageLines(total),
     latest.length ? el("div", {},
       el("strong", {}, "うち直近の全編翻訳"), "　" + day(started) + " 開始", usageLines(latest)) : null)
 }
 
 export function recentUsage(rows) {
   return el("section.stack.tight", {},
-    el("div.bar.apart", {}, el("h2", {}, "最近の字幕翻訳中の使用率の変化"),
-      el("a", { href: "#history" }, "視聴履歴から探す")),
+    el("div.bar.apart", {}, el("h2", { id: "recent-translations", tabIndex: -1 },
+      "動画ごとの翻訳依頼と使用率（直近" + rows.length + "本）"),
+      el("div.bar", {}, el("a", { href: "#settings/plan" }, "プラン全体の使用率"),
+        el("a", { href: "#history" }, "視聴履歴から探す"))),
     usageNote(),
     el("ul.usage-history", {}, ...rows.map((row) =>
       el("li", {},
         el("div", {}, el("a", { href: "#visits/" + row.id }, row.title || row.id),
           el("p.note", {}, day(row.updated) + " 更新")),
-        el("div", {}, el("strong", {}, "動画の合計"), usageLines(row.total))))))
+        usageLines(row.total)))))
 }

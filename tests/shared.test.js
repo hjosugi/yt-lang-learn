@@ -147,12 +147,29 @@ test("every voice can be read on both grounds", () => {
   }
 })
 
+test("only the translation is displayed while a better version is on its way", (t) => {
+  const { build } = require("../extension/caption.js")
+  const original = global.document
+  t.after(() => {
+    if (original === undefined) delete global.document
+    else global.document = original
+  })
+  global.document = {
+    createElement: () => ({ append(...children) { this.children = children } }),
+  }
+  for (const state of [{ updating: true }, { draft: true }, {}]) {
+    const data = { ...cue(0, 1200, "Another round?", "もう一戦？"), ...state }
+    const { node } = build(data, { source: true, target: true })
+    assert.deepEqual(node.children.map(line => line.textContent), [data.text, data.tr])
+  }
+})
+
 test("keep provisional text distinct from final translations and out of the saved wording", () => {
-  const first = { ...cue(0, 1000, "More", "もう"), draft: true }
-  const next = { ...cue(1000, 2000, "shots!", "一杯！"), draft: true }
+  const first = { ...cue(0, 1000, "More", "もう"), updating: true }
+  const next = { ...cue(1000, 2000, "shots!", "一杯！"), updating: true }
   const done = cue(2000, 3500, "Yes.", "はい。")
   assert.deepEqual(ytllGroup([first, next, done], "long"), [
-    { ...cue(0, 2000, "More shots!", "もう一杯！"), draft: true },
+    { ...cue(0, 2000, "More shots!", "もう一杯！"), updating: true },
     done,
   ])
 })

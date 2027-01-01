@@ -292,7 +292,8 @@ def test_a_failed_second_look_changes_nothing(store, engine):
     engine._look = look
     store.touch_video(VIDEO)
     engine.fetch(VIDEO, wait=True)
-    assert "字幕がありません" in engine.status[VIDEO]["subs"]
+    assert "subs" not in engine.status[VIDEO]
+    assert store.video(VIDEO)["checked_at"] and not engine.fetching(VIDEO)
 
 
 def test_a_look_that_needs_the_whole_player_still_works(monkeypatch):
@@ -649,6 +650,7 @@ def test_live_queue_warning_clears_on_recovery(store, engine):
     for n in range(100):
         engine.hear(VIDEO, n * 1000, 1, b"\0" * 32000)
     assert "飛ばしました" in engine.status[VIDEO]["backlog"]
+    assert "0:00:09" in engine.status[VIDEO]["backlog"]
     assert len(engine._audio) == 90
     engine._process_live = lambda *args: None
     engine._pause = engine.stop.set

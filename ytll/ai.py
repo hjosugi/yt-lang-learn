@@ -381,7 +381,7 @@ def cue_prompt(
         + f"Group adjacent fragments by clause (~{limit} chars), never across ! (speaker/scene change). "
         'JSON {"c":[[index,"translation"],[first,last,"translation"]]}. '
         'For clear ASR fixes only: [first,last,"fixed source","translation"]. '
-        "Cover indices once in order. "
+        'Start with "c". Cover indices once in order. '
         + ("May defer a final fragment continued in after. " if open_end else "")
         + ('For a new scene, add "s": factual hint on setting/names (≤64 chars).' if about else "")
         + "\n\n"
@@ -425,11 +425,26 @@ def read_cues(value: dict, units: list[Unit], lang="en", turns=frozenset()) -> l
 
 def completed_prefix(answer, units, lang, turns):
     """Decode only closed array items, stopping at the first gap, malformed row or incomplete string."""
-    match = re.match(r'\s*(?:```(?:json)?\s*)?\{\s*"c"\s*:\s*\[\s*', answer)
+    match = re.match(r"\s*(?:```(?:json)?\s*)?\{\s*", answer)
     if not match:
         return []
     decoder = json.JSONDecoder()
-    pos, expected = match.end(), 0
+    pos = match.end()
+    # Some providers put the optional scene first. Read the JSON string to its
+    # actual boundary so quoted brackets or a fake "c" inside it cannot leak out.
+    if scene := re.compile(r'"s"\s*:\s*').match(answer, pos):
+        try:
+            hint, pos = decoder.raw_decode(answer, scene.end())
+        except (ValueError, RecursionError):
+            return []
+        comma = re.compile(r"\s*,\s*").match(answer, pos)
+        if not isinstance(hint, str) or not comma:
+            return []
+        pos = comma.end()
+    rows = re.compile(r'"c"\s*:\s*\[\s*').match(answer, pos)
+    if not rows:
+        return []
+    pos, expected = rows.end(), 0
     cues = []
     while expected < len(units):
         try:

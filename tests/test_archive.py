@@ -9,9 +9,9 @@ from ytll import localmt
 from ytll.ai import AI, AIError
 from ytll.archive import Archive
 from ytll.db import Store, now
-from ytll.engine import Engine
+from ytll.engine import Engine, Viewing
 from ytll.export import to_ass
-from ytll.text import Unit
+from ytll.text import Unit, Word
 from ytll.youtube import Look, YouTubeError, parse_live_chat
 
 V = "abcde123456"
@@ -31,6 +31,47 @@ def app(tmp_path, monkeypatch):
 
 def ready(bg):
     bg.store.run("UPDATE archive_jobs SET next_try=0")
+
+
+def test_members_only_metadata_stops_archive_retries_but_accepts_playing_tab_audio(app, monkeypatch):
+    s, engine = app.store, app.engine
+    s.set_video(V, source="", checked_at=0)
+    s.update_settings({"speakers": "on", "asr": "ahead", "ai": "off"})
+    calls = []
+
+    def unavailable(vid):
+        calls.append(vid)
+        raise YouTubeError("Join this channel to get access to members-only content.")
+
+    engine._look = unavailable
+    app.enqueue(V)
+    assert app.step() and not app.step()
+    job = app.active()[0]
+    assert calls == [V] and job["tab_only"] and "タブの音声認識" in job["message"]
+    assert engine.next_slot(s.video(V), Viewing(), s.settings()) is None
+    assert not engine._listen_ahead()
+    monkeypatch.setattr(engine.listener, "words", lambda *a, **k: ([Word(0, 700, "Hello.")], "en", 0.99))
+    engine.listen_live(V, 10_000, 1, bytes(32000))
+    assert s.units(V, 10000, 12000) == [Unit(10000, 10700, "Hello.")]
+    assert s.video(V)["source"] == "live"
+    assert engine.next_voice_slot(s.video(V), Viewing(), s.settings()) is None
+    assert "3区間保存済み" in app.active()[0]["message"]
+    assert app.active()[0]["last_caption"] == 600000
+    assert "subs" not in engine.status[V]
+    app.cancel(V, dismiss=True)
+    assert not app.active() and len(s.units(V)) == 3
+
+
+def test_legacy_member_title_is_only_a_hint_for_existing_failures(app):
+    s = app.store
+    s.set_video(V, title="【MEMBERS ONLY】Test", source="live")
+    app.enqueue(V)
+    assert not app.active()[0].get("tab_only")
+    app._state({"video_id": V}, "failed", "字幕を取得できませんでした")
+    assert app.active()[0]["tab_only"]
+    assert not s.video(V)["tracks"].get("members_only")
+    s.set_video(V, title="Members only? A public explainer")
+    assert not app.active()[0].get("tab_only")
 
 
 def test_automatic_watch_finishes_full_local_only_and_retires(app, monkeypatch):

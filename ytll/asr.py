@@ -1,4 +1,4 @@
-"""Speech recognition on this machine (faster-whisper on the CPU)."""
+"""Speech recognition on this machine (SenseVoice and faster-whisper on the CPU)."""
 
 from __future__ import annotations
 
@@ -161,8 +161,11 @@ class Listener:
     """Loads each model on first use and transcribes one piece at a time."""
 
     def __init__(self) -> None:
+        from .sensevoice import SenseVoice
+
         self._lock = threading.Lock()
         self._models: dict = {}
+        self._sensevoice = SenseVoice()
 
     def _load(self, model: str) -> None:
         if model not in self._models:
@@ -183,9 +186,20 @@ class Listener:
 
     def words(
         self, samples, model: str, lang: str = "", scale: float = 1.0, *, fixed=False, live=False
-    ) -> tuple[list[Word], str, float]:
+    ) -> tuple[list[Word], str, float] | None:
         """Words with times in ms from the start of `samples`; `scale` is the playback rate."""
         with self._lock:
+            if model == "sensevoice":
+                language = base_lang(lang)
+                words = self._sensevoice.words(samples, language)
+                if words is None:
+                    return None
+                # Language is already known, either from the video or the viewer.
+                return (
+                    [Word(round(w.start * scale), round(w.end * scale), w.text) for w in words],
+                    language,
+                    1.0,
+                )
             self._load(model)
             engine = self._models[model]
             words, info = _decode(engine, samples, base_lang(lang) or None, live=live)

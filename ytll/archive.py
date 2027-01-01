@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 
 from . import localmt
 from .db import now
 from .engine import Viewing
+from .youtube import TAB_AUDIO
 
 LIVE = ("is_live", "is_upcoming", "post_live")
 
@@ -94,6 +96,23 @@ class Archive:
             if self.store.row("SELECT 1 FROM archive_jobs WHERE video_id=? AND state='running'", vid):
                 self.engine.finish_text(vid, audio=audio)
 
+    def describe(self, job, video):
+        if not job or job["state"] != "failed" or not video:
+            return job
+        # Older jobs retained only the generic ASR failure. Offer the same
+        # playback route without using a title to suppress future downloads.
+        known = video["tracks"].get("members_only")
+        legacy = video["source"] in ("", "live") and re.search(
+            r"(?:\[|【|\()\s*(?:members?[- ]only|メンバー限定|メン限)\s*(?:\]|】|\))", video["title"], re.I
+        )
+        if not (known or legacy) or self.store.media(video["id"]):
+            return job
+        info = self.store.row(
+            "SELECT count(*) AS n, max(start) AS last FROM units WHERE video_id=?", video["id"]
+        )
+        notice = f"字幕は{info['n']}区間保存済みです。" if info["n"] else ""
+        return job | {"tab_only": True, "last_caption": info["last"], "message": notice + TAB_AUDIO}
+
     def active(self):
         waiting = self.store.row("SELECT COUNT(*) AS n FROM archive_jobs WHERE state='queued'")["n"]
         pending = []
@@ -107,11 +126,15 @@ class Archive:
                     "message": f"未着手 {waiting}本。視聴中の動画を優先します。",
                 }
             )
-        return pending + self.store.rows(
+        jobs = self.store.rows(
             "SELECT a.video_id, 'captions' AS mode,a.state,a.message,a.created AS at,v.title FROM archive_jobs a "
             "JOIN videos v ON a.video_id=v.id WHERE a.state NOT IN ('queued','done','dismissed') "
             "ORDER BY a.state='cancelled', a.state='running' DESC, a.created DESC LIMIT 100"
         )
+        return pending + [
+            self.describe(job, self.store.video(job["video_id"])) if job["state"] == "failed" else job
+            for job in jobs
+        ]
 
     def _loop(self):
         while not self.engine.stop.is_set():
@@ -174,6 +197,9 @@ class Archive:
                 return True
             video = self.store.video(vid)
             if not video:
+                return True
+            if video["tracks"].get("members_only") and not self.store.media(vid):
+                self._state(job, "failed", TAB_AUDIO)
                 return True
             if video["live"] in LIVE:
                 self._state(job, "waiting", "配信終了後に再確認します", 300)

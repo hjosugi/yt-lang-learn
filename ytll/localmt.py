@@ -10,6 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.request import urlopen
 
+from . import spoken
 from .ai import AIError
 from .db import data_dir
 from .text import Unit, base_lang
@@ -70,6 +71,11 @@ def install() -> Path:
     return folder
 
 
+def _two_lines(text):
+    pieces = [part.strip() for part in re.split(r"[|｜]", text)]
+    return pieces if len(pieces) == 2 and all(p and p != "⁇" for p in pieces) else None
+
+
 class Japanese:
     """Reuse one CPU translator. Keep every source line and its exact time."""
 
@@ -107,25 +113,41 @@ class Japanese:
     def nearby(self, units, previous=None):
         """FuguMT has no chat history. Pair short adjacent sentences, keeping both clocks."""
         packs = []
+        result = {}
+        left = previous
         for unit in units:
-            if packs and len(packs[-1]) == 1 and self._pair(packs[-1][0], unit):
+            adjacent = left and 0 <= unit.start - left.end <= 2500
+            direct = spoken.reply(unit.text, left.text[-128:] if adjacent else "")
+            if direct:
+                result[unit] = direct
+            elif packs and len(packs[-1]) == 1 and packs[-1][0] == left and self._pair(left, unit):
                 packs[-1].append(unit)
+            elif (
+                left is previous
+                and adjacent
+                and self._pair(left, unit)
+                and (
+                    len(units) == 1
+                    or left.text.endswith("?")
+                    or re.match(r"^(?:it|that|this|he|she|they)\b", unit.text, re.I)
+                )
+            ):
+                packs.append([left, unit])
             else:
                 packs.append([unit])
-        if len(units) == 1 and previous and self._pair(previous, units[0]):
-            packs[0].insert(0, previous)
+            left = unit
+        if not packs:
+            return [(u, result[u]) for u in units]
         requests = [
             pair[0] if len(pair) == 1 else Unit(pair[0].start, pair[-1].end, " | ".join(u.text for u in pair))
             for pair in packs
         ]
-        result = {}
         retry = []
         for pair, (_, tr) in zip(packs, self.translate(requests), strict=True):
             if len(pair) == 1:
                 result[pair[0]] = tr
                 continue
-            pieces = [part.strip() for part in re.split(r"[|｜]", tr)]
-            if len(pieces) == 2 and all(pieces):
+            if pieces := _two_lines(tr):
                 result.update(zip(pair, pieces, strict=True))
             else:
                 # A missing or extra separator makes it impossible to know whose words these are.
@@ -174,16 +196,28 @@ class Japanese:
             parents = []
             for i, unit in enumerate(units):
                 text = re.sub(r"^(?:>>\s*)+", "", unit.text).strip() or unit.text
-                tokens = self.source.encode(text, out_type=str)
+                tokens = self.source.encode(spoken.model_input(text), out_type=str)
                 for at in range(0, len(tokens), 128):
                     parts.append(tokens[at : at + 128] + ["</s>"])
                     parents.append(i)
             output = self.model.translate_batch(
-                parts, beam_size=3, max_batch_size=32, max_decoding_length=180, no_repeat_ngram_size=4
+                parts,
+                beam_size=3,
+                num_hypotheses=3 if any(" | " in u.text for u in units) else 1,
+                max_batch_size=32,
+                max_decoding_length=180,
+                no_repeat_ngram_size=4,
             )
             translated = [""] * len(units)
             for i, item in zip(parents, output, strict=True):
                 tr = self.target.decode(item.hypotheses[0]).strip()
+                # Reuse the same beam search. A fluent top choice may omit a whole reply.
+                if " | " in units[i].text and not _two_lines(tr):
+                    for hypothesis in item.hypotheses[1:]:
+                        other = self.target.decode(hypothesis).strip()
+                        if _two_lines(other):
+                            tr = other
+                            break
                 if tr and tr != "⁇":
                     translated[i] += tr
             # Keep a source-only line for untranslatable names. Never invent an answer.

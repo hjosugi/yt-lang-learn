@@ -17,6 +17,7 @@ let renderedFrom = 0
 let ms = 0
 let requestId = 0
 let resultPage = null
+let retryOffset
 let marks = new Set()
 let marksRequest = 0
 let debounce
@@ -104,7 +105,6 @@ function buildRow(group) {
   const tr = make("p", "tr")
   tr.dir = "auto"
   YtllTime.paint(tr, group.tr, [], query())
-  if (group.draft && group.tr) tr.prepend(make("span", "draft", "仮訳"))
   words.append(text, tr)
   const save = $("save-phrase").content.firstElementChild.cloneNode(true)
   const hint = save.title
@@ -112,13 +112,26 @@ function buildRow(group) {
   row.markSaved = () => {
     const saved = marks.has(key)
     save.classList.toggle("saved", saved)
+    save.setAttribute("aria-label", time.textContent + (saved ? " から保存済み。別の部分をフレーズに保存" : " の字幕をフレーズに保存"))
     save.title = saved ? "この字幕から保存済み。別の部分も選んで保存できます" : hint
     save.setAttribute("aria-description", save.title)
   }
   row.markSaved()
   save.addEventListener("mousedown", (event) => event.preventDefault()) // keep the selection
   save.addEventListener("click", async () => {
-    const phrase = ytllPhrase(videoId, group, text, getSelection())
+    const selection = getSelection()
+    const phrase = ytllPhrase(videoId, group, text, selection)
+    row.querySelector(".save-error, .save-note")?.remove()
+    // A saved excerpt must not turn into a second, whole-line bookmark by accident.
+    const picked = selection?.toString().trim()
+    if ((marks.has(key) && !picked) || (picked && phrase.text !== picked)) {
+      const note = make("p", "note save-note", picked
+        ? "保存する部分を原文から選んでください。"
+        : "この字幕から保存済みです。追加する部分を原文から選んでください。")
+      note.setAttribute("role", "status")
+      row.append(note)
+      return
+    }
     try {
       const saved = await ytllApi("/api/phrases", phrase)
       if (phrase.video_id !== videoId) return
@@ -127,7 +140,11 @@ function buildRow(group) {
       $("saved").textContent = saved.new ? "フレーズを保存しました" : "このフレーズは保存済みです"
       chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
-      say(error.message, true)
+      if (phrase.video_id !== videoId) return
+      const failure = make("p", "note save-error", "保存できませんでした。" + error.message)
+      failure.setAttribute("role", "alert")
+      row.append(failure)
+      pauseTracking()
     }
   })
   row.group = group
@@ -155,17 +172,93 @@ function render() {
   const centre = resultPage ? 0 : ytllIndexAt(groups, ms)
   display(Math.max(0, Math.min(centre - Math.floor(DISPLAY / 2), groups.length - DISPLAY)))
   follow(ms)
+  if (current < 0) centerCurrent()
 }
 
-const tracking = () => $("follow").checked && !query() && !$("lines").hidden
+const selecting = () => {
+  const selection = getSelection()
+  return selection && !selection.isCollapsed && $("list").contains(selection.anchorNode)
+}
+const following = () => $("follow").checked && $("paused").hidden && !query() && !$("lines").hidden
+let pointed = null
+const tracking = () => following() && !selecting() && !pointed?.isConnected
 const header = document.querySelector("header")
 
-function centerCurrent(behavior = "auto") {
-  if (!tracking() || current < 0 || !innerHeight) return
-  const top = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0
-  const row = rows[current].getBoundingClientRect()
+// A new line can move another bookmark under a stationary pointer. Hold only
+// after an actual pointer movement, not when scrolling passes under it.
+function aimAt(button) {
+  if (pointed === button) return
+  const held = pointed?.isConnected
+  pointed = button
+  if (held && tracking()) {
+    follow(ms)
+    centerCurrent()
+  }
+}
+document.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "mouse") aimAt(event.target.closest("#list button"))
+})
+document.documentElement.addEventListener("pointerleave", () => aimAt(null))
+addEventListener("blur", () => aimAt(null))
+
+function showPaused(paused) {
+  $("paused").hidden = !paused
+  if (paused) {
+    const first = rows[0]?.group.start ?? 0
+    $("earlier").hidden = !first
+    $("earlier").href = "http://127.0.0.1:4820/#read/" + videoId + "/" + Math.max(0, first - 1)
+  }
+}
+
+function pauseTracking() {
+  if (following() && rows.length && document.documentElement.scrollHeight > innerHeight) {
+    $("follow").checked = false
+    showPaused(true)
+  }
+}
+// A scrollbar drag has no wheel or key event. Ignore our own instant jumps.
+let trackedY = 0
+addEventListener("scroll", () => {
+  if (Math.abs(scrollY - trackedY) > 1) pauseTracking()
+})
+addEventListener("wheel", (event) => {
+  if (!event.ctrlKey && event.deltaY) pauseTracking()
+}, { passive: true })
+addEventListener("touchmove", pauseTracking, { passive: true })
+$("list").addEventListener("focusin", (event) => {
+  if (event.target.matches(":focus-visible:not(li)")) pauseTracking()
+})
+addEventListener("keydown", (event) => {
+  if (event.target === $("query") || event.defaultPrevented) return
+  if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key)) pauseTracking()
+})
+$("resume").onclick = () => {
+  pointed = null
+  showPaused(false)
+  $("follow").checked = true
+  render()
+  // Start the next Tab at the playhead, even with older rows above it.
+  const target = playheadRow() ?? $("toggle-tools")
+  if (target.tagName === "LI") target.tabIndex = -1
+  target.focus({ preventScroll: true })
+}
+
+// Live words arrive after the sound. Keep the latest available line in view
+// without marking it as still being spoken.
+function playheadRow() {
+  return rows[Math.max(0, ytllIndexAt(groups, ms) - renderedFrom)]
+}
+
+function centerCurrent() {
+  if (!tracking() || !rows.length || !innerHeight) return
+  const sticky = getComputedStyle(header).position === "fixed"
+  if (!sticky && !$("tools").hidden) return
+  const top = sticky ? header.offsetHeight : 0
+  const row = playheadRow()?.getBoundingClientRect()
+  if (!row) return
   // Only scroll this list. Scrolling the iframe into view can push the video off screen.
-  scrollBy({ top: row.top - top - Math.max(0, (innerHeight - top - row.height) / 2), behavior })
+  scrollBy({ top: row.top - top - Math.max(0, (innerHeight - top - row.height) / 2), behavior: "instant" })
+  trackedY = scrollY
 }
 
 // A seek while the list is folded, a resize or larger text can move the
@@ -174,8 +267,16 @@ function resizeList() {
   // Keep search reachable if there is room for a bilingual turn underneath.
   // At high zoom, allow scrolling so the header never covers the whole list.
   const lineHeight = parseFloat(getComputedStyle(document.body).lineHeight)
+  const wasSticky = getComputedStyle(header).position === "fixed"
   header.style.position = innerHeight - header.offsetHeight < 5 * lineHeight ? "static" : ""
-  centerCurrent("instant")
+  const inset = header.style.position === "static" ? "" : header.offsetHeight + "px"
+  document.body.style.paddingTop = inset
+  document.documentElement.style.scrollPaddingTop = inset
+  if (wasSticky && header.style.position === "static" && !$("tools").hidden) {
+    scrollTo(0, 0)
+    trackedY = scrollY
+  }
+  centerCurrent()
 }
 const layout = new ResizeObserver(resizeList)
 layout.observe($("list"))
@@ -206,21 +307,67 @@ function follow(position) {
 
 function clearResults() {
   ++requestId
+  retryOffset = undefined
   clearTimeout(debounce)
+  $("list").hidden = false
   $("pager").hidden = true
   $("follow").disabled = false
   resultPage = null
 }
 
-async function search(offset = 0) {
+function showTools(open) {
+  const button = $("toggle-tools")
+  button.hidden = !videoId || $("lines").hidden
+  button.setAttribute("aria-expanded", String(open))
+  button.textContent = open ? "閉じる" : "検索・表示"
+  $("tools").hidden = button.hidden || !open
+}
+
+$("toggle-tools").onclick = () => {
+  const opening = $("tools").hidden
+  showTools(opening)
+  if (opening) {
+    $("query").focus({ preventScroll: true })
+    resizeList()
+    if (getComputedStyle(header).position !== "fixed") {
+      scrollTo(0, 0)
+      trackedY = scrollY
+    }
+  } else {
+    // A hidden search must never leave the list filtered or stop playback tracking.
+    const filtered = query()
+    $("query").value = ""
+    clearResults()
+    showPaused(!$("follow").checked)
+    say("")
+    if (filtered) render()
+    $("toggle-tools").focus({ preventScroll: true })
+    resizeList()
+  }
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing && !$("tools").hidden && !event.target.closest(".rename")) {
+    event.preventDefault()
+    $("toggle-tools").click()
+  }
+})
+
+async function search(offset) {
   if (!query() || !videoId) return
   const generation = ++requestId
-  const params = new URLSearchParams({ q: query(), offset, mode: "raw" })
+  $("list").hidden = $("pager").hidden = true
+  say("検索中…")
+  // The reader can centre the first page around the last match before playback.
+  const params = new URLSearchParams({ q: query(), mode: "raw" })
+  if (offset == null) params.set("at", Math.max(0, Math.floor(ms)))
+  else params.set("offset", offset)
   try {
     const data = await ytllApi("/api/videos/" + videoId + "/reader?" + params)
     if (generation !== requestId) return
+    retryOffset = undefined
     names = data.speakers ?? names
     resultPage = data
+    $("list").hidden = false
     $("pager").hidden = !data.count
     $("prev").disabled = !data.offset
     $("next").disabled = data.offset + data.rows.length >= data.count
@@ -228,8 +375,15 @@ async function search(offset = 0) {
     say(data.count ? "検索結果 " + data.count.toLocaleString("ja-JP") + " 件" : "該当する字幕はありません")
     render()
     scrollTo(0, 0)
+    if (offset == null && data.index > 0 && getComputedStyle(header).position === "fixed") {
+      const row = rows[data.index].getBoundingClientRect()
+      scrollBy(0, Math.max(0, row.bottom - innerHeight))
+    }
   } catch (error) {
-    if (generation === requestId) say(error.message, true)
+    if (generation !== requestId) return
+    retryOffset = offset
+    say("字幕を検索できませんでした。" + error.message + "。Enter で再試行できます。", true)
+    $("query").focus()
   }
 }
 
@@ -241,7 +395,9 @@ function reset(id) {
   clearResults()
   $("query").value = ""
   $("links").hidden = !id
-  $("tools").hidden = !id || $("lines").hidden
+  showPaused(false)
+  $("follow").checked = true
+  showTools(false)
   names = {}
   cues = []
   render()
@@ -251,7 +407,7 @@ function reset(id) {
 
 async function refresh() {
   const tab = await videoTab()
-  const request = { to: "content", type: "state", panel: !query() && !$("lines").hidden, known: captionKey }
+  const request = { to: "content", type: "state", panel: tracking(), known: captionKey }
   const state = tab && (await chrome.tabs.sendMessage(tab.id, request).catch(() => null))
   if (!state?.videoId) {
     if (videoId) {
@@ -259,6 +415,7 @@ async function refresh() {
       reset(null)
       $("title").textContent = "YouTube の動画を開いてください"
     }
+    if (!$("lines").hidden && (place === "left" || place === "inside")) say($("title").textContent)
     return
   }
   tabId = tab.id
@@ -272,23 +429,26 @@ async function refresh() {
   const href = "http://127.0.0.1:4820/#read/" + videoId + "/" + ms + filter
   if ($("reader").href !== href) $("reader").href = href
   if (query() || $("lines").hidden) return
-  if (state.cues) {
+  if (state.cues && (tracking() || !rows.length)) {
     names = state.status.speakers ?? {}
     cues = state.cues
     captionKey = state.captionKey
     render()
   } else follow(ms)
   if (state.offline) return say("字幕の更新を待っています。サーバーに接続できません。", true)
-  const messages = Object.values(state.status.messages ?? {})
+  const { capture, ...status } = state.status.messages ?? {}
+  const messages = Object.values(status)
+  if (capture && !state.count) messages.push(capture)
   if (!state.count && !state.recording && state.live) {
     messages.push("ライブ字幕を作るには拡張メニューの「タブの音声認識」で認識先を確認して開始してください。")
   } else if (!state.count && !messages.length) {
-    messages.push(state.recording ? "再生中の話し声を待っています。" : "まだ字幕がありません。拡張メニューで音声を取り込めます。")
+    messages.push(state.recording ? "再生中の話し声を待っています。" : "拡張メニューでタブの音声を取り込めます。")
   }
   say(messages.join("　"))
 }
 
 $("query").addEventListener("input", (event) => {
+  showPaused(!$("follow").checked && !query())
   clearResults()
   if (!query()) {
     say("")
@@ -296,15 +456,18 @@ $("query").addEventListener("input", (event) => {
     return
   }
   $("follow").disabled = true
+  $("list").hidden = true
+  say("検索中…")
   if (!event.isComposing) debounce = setTimeout(() => search(), 180)
 })
 $("query").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing) {
     clearTimeout(debounce)
-    search()
+    search(retryOffset)
   }
 })
 $("follow").addEventListener("change", () => {
+  showPaused(!$("follow").checked)
   if ($("follow").checked) render()
 })
 $("prev").onclick = () => resultPage && search(Math.max(0, resultPage.offset - resultPage.size))
@@ -334,6 +497,9 @@ async function showPhrases(offset = 0) {
   here.disabled = !videoId
   const all = !here.checked
   const list = $("phrase-list")
+  list.replaceChildren()
+  $("phrase-pager").hidden = $("phrase-more").hidden = true
+  $("phrase-note").textContent = "読み込み中…"
   try {
     const params = new URLSearchParams({ view: "panel", offset })
     if (!all && videoId) params.set("video", videoId)
@@ -343,8 +509,9 @@ async function showPhrases(offset = 0) {
     $("phrase-pager").hidden = page.count <= page.size
     $("phrase-prev").disabled = !offset
     $("phrase-next").disabled = offset + page.items.length >= page.count
+    $("phrase-more").hidden = $("phrase-next").disabled
     $("phrase-prev").onclick = () => showPhrases(Math.max(0, offset - page.size))
-    $("phrase-next").onclick = () => showPhrases(offset + page.size)
+    $("phrase-more").onclick = $("phrase-next").onclick = () => showPhrases(offset + page.size)
     $("phrase-count").textContent = offset + 1 + "–" + (offset + page.items.length) + " / " + page.count
     list.replaceChildren(...page.items.map(phraseRow))
     scrollTo(0, 0)
@@ -354,7 +521,10 @@ async function showPhrases(offset = 0) {
         ? "フレーズはまだありません。字幕の横のしおりを押すと保存できます。"
         : "この動画のフレーズはまだありません。字幕の横のしおりを押すと保存できます。"
   } catch (error) {
-    if (request === phraseRequest) say(error.message, true)
+    if (request === phraseRequest) {
+      $("phrase-note").textContent = ""
+      say("フレーズを読み込めませんでした。" + error.message, true)
+    }
   }
 }
 
@@ -364,6 +534,7 @@ function phraseRow(phrase) {
   const time = make(here ? "button" : "a", "when", phrase.video_id ? ytllClock(phrase.start) : "")
   if (here) {
     time.title = "ここから再生"
+    time.setAttribute("aria-label", time.textContent + " から再生")
     time.addEventListener("click", () => seek(phrase.start - 300))
   } else if (phrase.video_id) {
     time.title = phrase.title
@@ -408,7 +579,8 @@ function openTab(tab) {
     each.tabIndex = on ? 0 : -1
     $(each.getAttribute("aria-controls")).hidden = !on
   }
-  $("tools").hidden = !videoId || tab !== tabs[0]
+  showTools($("toggle-tools").getAttribute("aria-expanded") === "true")
+  showPaused(tab === tabs[0] && !$("follow").checked && !query())
   $("phrase-tools").hidden = tab !== tabs[1]
   say("")
   if (tab === tabs[1]) {

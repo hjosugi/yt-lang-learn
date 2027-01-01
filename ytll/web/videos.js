@@ -27,6 +27,14 @@ function dayName(seconds) {
 const timeOf = (seconds) =>
   new Date(seconds * 1000).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit" })
 
+export function videoImage(id) {
+  return el("img", {
+    alt: "", loading: "lazy", referrerPolicy: "no-referrer",
+    onerror: (event) => event.target.remove(),
+    src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`,
+  })
+}
+
 export function thumbnail(video, pos = 0) {
   const part = video.duration ? Math.min(1, pos / (video.duration * 1000)) : 0
   return el(
@@ -38,7 +46,7 @@ export function thumbnail(video, pos = 0) {
       tabIndex: -1,
       "aria-hidden": "true",
     },
-    el("img", { src: `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`, alt: "", loading: "lazy" }),
+    videoImage(video.id),
     video.duration ? el("time", {}, clock(video.duration * 1000)) : null,
     part ? el("progress", { max: 1, value: part }) : null,
   )

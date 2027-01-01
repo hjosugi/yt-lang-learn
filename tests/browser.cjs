@@ -198,6 +198,25 @@ async function run() {
       return [first.cues.length, Boolean(first.captionKey), "cues" in second, "cues" in (await state({}))]
     })
     assert.deepEqual(shared, [6, true, false, false])
+    // Saved captions remain readable during a pause in live speech.
+    const waiting = await panel.evaluate(async () => {
+      const send = chrome.tabs.sendMessage
+      chrome.tabs.sendMessage = async (id, request) => {
+        const state = await send(id, request)
+        if (request.type === "state") {
+          state.live = state.recording = true
+          state.status.messages = { capture: "音声は届いています。聞き取れる話し声を待っています。" }
+        }
+        return state
+      }
+      try {
+        await refresh()
+        return [$("tools").hidden, $("status").textContent, $("list").childElementCount > 0]
+      } finally {
+        chrome.tabs.sendMessage = send
+      }
+    })
+    assert.deepEqual(waiting, [true, "", true])
     // An edit changes rev without moving the playhead or changing video.
     await api("videos/" + vid + "/translation", {
       target: "ja",
@@ -205,10 +224,34 @@ async function run() {
     })
     await panel.locator("#list .tr").filter({ hasText: "ありがとう。" }).waitFor({ state: "attached" })
     await layout(panel, "panel", true)
+    // A stationary pointer must keep its target while playback moves on.
+    const held = await panel.evaluate(() => {
+      const save = rows[1].querySelector(".save")
+      save.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }))
+      const before = tracking()
+      follow(21500)
+      const during = tracking()
+      document.documentElement.dispatchEvent(new PointerEvent("pointerleave"))
+      return [before, during, tracking()]
+    })
+    assert.deepEqual(held, [false, false, true])
+    await panel.setViewportSize({ width: 360, height: 350 })
+    await panel.evaluate(() => {
+      centerCurrent()
+      pauseTracking()
+    })
+    assert.equal(await panel.locator("#follow").isChecked(), false)
+    await panel.locator("#toggle-tools").click()
+    await panel.locator("#query").press("Escape")
+    assert.ok(await panel.locator("#resume").isVisible())
+    await panel.locator("#resume").click()
+    await panel.setViewportSize({ width: 1180, height: 820 })
     await panel.evaluate(() => document.querySelector("#tab-phrases").click())
     await panel.locator("#phrase-note").filter({ hasText: "まだありません" }).waitFor({ state: "attached" })
     await layout(panel, "panel-phrases", true)
     await panel.evaluate(() => document.querySelector("#tab-lines").click())
+    await panel.evaluate(() => document.querySelector("#toggle-tools").click())
+    await layout(panel, "panel-search", true)
     await panel.locator("#query").fill("guess")
     await panel.locator("#list mark").filter({ hasText: "guess" }).waitFor({ state: "attached" })
     // Search disables automatic scrolling, not the current word. A match
@@ -233,7 +276,24 @@ async function run() {
       [false, ""],
     ])
     assert.equal(highlighting.hidden, 0)
-    await panel.locator("#query").fill("almost")
+    const pendingSearch = await panel.evaluate(async () => {
+      const send = chrome.runtime.sendMessage
+      chrome.runtime.sendMessage = (message) => message.path?.includes("/reader?")
+        ? Promise.resolve({error: "サーバーに接続できません"}) : send(message)
+      try {
+        $("query").value = "almost"
+        $("query").dispatchEvent(new Event("input"))
+        const hidden = $("list").hidden
+        clearTimeout(debounce)
+        await search()
+        return [hidden, $("list").hidden, $("status").textContent]
+      } finally {
+        chrome.runtime.sendMessage = send
+      }
+    })
+    assert.deepEqual(pendingSearch.slice(0, 2), [true, true])
+    assert.match(pendingSearch[2], /検索できません.*再試行/)
+    await panel.locator("#query").press("Enter")
     await panel.locator("#list mark").filter({ hasText: "almost" }).waitFor({ state: "attached" })
     assert.equal(await panel.locator("#list li").count(), 1)
     assert.match(await panel.locator("#list").textContent(), /almost/)
@@ -249,6 +309,31 @@ async function run() {
     const selected = (await api("phrases")).find((p) => p.text === "almost")
     assert.equal(selected.context, "We're almost there.")
     assert.equal(selected.tr, "")
+    await panel.locator("#list .save.saved").first().waitFor({state: "attached"})
+    await panel.evaluate(() => {
+      getSelection().removeAllRanges()
+      document.querySelector("#list .save.saved").click()
+    })
+    await panel.locator("#list .save-note").waitFor({ state: "attached" })
+    assert.equal((await api("phrases")).some((p) => p.text === selected.context), false)
+    const retry = await panel.evaluate(async () => {
+      const send = chrome.runtime.sendMessage
+      const offsets = []
+      chrome.runtime.sendMessage = (message) => {
+        if (!message.path?.includes("/reader?")) return send(message)
+        offsets.push(new URLSearchParams(message.path.split("?")[1]).get("offset"))
+        return Promise.resolve({ error: "接続失敗" })
+      }
+      try {
+        await search(14)
+        const focused = document.activeElement === $("query")
+        $("query").dispatchEvent(new KeyboardEvent("keydown", {key: "Enter"}))
+        return [focused, offsets]
+      } finally {
+        chrome.runtime.sendMessage = send
+      }
+    })
+    assert.deepEqual(retry, [true, ["14", "14"]])
     await api("phrases/" + selected.id, { delete: true })
     const popup = await context.newPage()
     await tab.bringToFront()
@@ -327,6 +412,18 @@ async function run() {
     await web.goto(origin + "/#review")
     const button = (label) => web.getByRole("button", { name: label, exact: true }).first()
     await button("原文を見る").waitFor()
+    assert.equal(await web.locator("a.brand, .brand a, .brand[tabindex]").count(), 0)
+    await web.locator(".lesson-video img").waitFor()
+    await web.locator(".lesson-video h2").waitFor()
+    await web.locator(".scene-pick img").first().waitFor()
+    await web.setViewportSize({ width: 320, height: 440 })
+    await web.locator(".scene-pick").last().click()
+    await web.waitForFunction(() => {
+      const top = Math.max(0, document.querySelector(".top").getBoundingClientRect().bottom)
+      const player = document.querySelector(".transport").getBoundingClientRect()
+      return player.top >= top && player.top < innerHeight
+    })
+    await web.locator(".scene-pick").first().click()
     await layout(web, "review")
     await web.getByText("サーバー稼働中", { exact: true }).waitFor()
     await web.route("**/api/health", (route) => route.abort())
@@ -444,6 +541,32 @@ async function run() {
     await web.goto(origin + "/#exports")
     await button("履歴の字幕取得を一時停止").click()
     await button("履歴の字幕取得を再開").waitFor()
+    const usagePath = "**/api/exports?view=usage"
+    await web.route(usagePath, route => route.abort(), { times: 1 })
+    await web.reload()
+    await web.getByRole("heading", {name: "作成状況を読み込めませんでした"}).waitFor()
+    await web.route(usagePath, route => route.fulfill({ json: {
+      pending: false,
+      jobs: [{ video_id: vid, mode: "captions", title: "限定動画", tab_only: true, state: "failed",
+        message: "再生中の部分の字幕を作れます。" }],
+      recent: [{ id: vid, title: "見本", updated: 1, total: [
+        { provider: "claude", batches: 328, windows: { "5時間": { points: 4, measured: 327 } } },
+        { provider: "codex", batches: 2, windows: { "週間": { points: 0, measured: 2 } } },
+        { provider: "hermes", batches: 1, windows: {} },
+      ] }],
+    } }))
+    await button("もう一度読み込む").click()
+    await web.getByText("再生が必要", { exact: true }).waitFor()
+    assert.match(await web.locator(".jobs a").getAttribute("href"), /youtube\.com\/watch/)
+    assert.equal(await button("もう一度試す").count(), 0)
+    const report = await web.locator(".translation-usage").innerText()
+    assert.match(report, /翻訳依頼 328回/)
+    assert.match(report, /うち327回分を計測/)
+    assert.match(report, /5時間枠 ＋4ポイント/)
+    assert.match(report, /翻訳前後で同じ値/)
+    assert.match(report, /使用率を取得できません/)
+    await layout(web, "translation-usage")
+    await web.unroute(usagePath)
     await web.goto(origin + "/#history")
     await web.locator(".videos > li").first().waitFor()
     await layout(web, "history")

@@ -15,8 +15,13 @@
       <button type="button" role="tab" id="tab-lines" aria-controls="lines" aria-selected="true">字幕</button>
       <button type="button" role="tab" id="tab-phrases" aria-controls="phrases" aria-selected="false" tabindex="-1">フレーズ</button>
     </div>
+    <button type="button" id="toggle-tools" aria-controls="tools" aria-expanded="false" hidden>検索・表示</button>
   </div>
   <p id="status" class="note" role="status"></p>
+  <div id="paused" class="bar apart note" hidden>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="resume">再生位置へ戻る</button>
+    <a id="earlier" target="_blank">前の字幕を全文で読む</a>
+  </div>
   <div id="tools" class="stack tight" hidden>
     <input class="form-control" type="search" id="query" placeholder="字幕を検索" maxlength="160" aria-label="字幕を検索">
     <div class="bar apart note">
@@ -53,6 +58,7 @@
       <button type="button" class="btn btn-sm btn-outline-secondary" id="phrase-next">次へ</button>
     </div>
     <ol id="phrase-list"></ol>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="phrase-more" hidden>次へ</button>
     <p id="phrase-note" class="note"></p>
   </section>
 </main>

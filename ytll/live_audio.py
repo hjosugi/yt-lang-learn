@@ -47,15 +47,15 @@ class LiveQueue:
     def __len__(self):
         return len(self._packets)
 
-    def append(self, packet: Packet, delivery: str = "") -> str | None:
-        """Return the affected video's id if the oldest packet was displaced."""
+    def append(self, packet: Packet, delivery: str = "") -> Packet | None:
+        """Return the displaced packet so the viewer can locate the missing speech."""
         if delivery:
             key = (packet.video_id, delivery)
             if key in self._received:
                 return None
             self._received.append(key)
         queue = self._packets
-        dropped = queue[0].video_id if len(queue) == queue.maxlen else None
+        dropped = queue[0] if len(queue) == queue.maxlen else None
         queue.append(packet)
         return dropped
 

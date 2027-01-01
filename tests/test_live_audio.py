@@ -83,7 +83,7 @@ def test_queued_retries_do_not_evict_or_rebill_other_audio():
     for _ in range(1000):
         assert q.append(first, "first") is None
     assert q.pending_seconds(first) == 1
-    assert q.append(Packet(OTHER, 89000, 1, PCM, 0)) == VIDEO
+    assert q.append(Packet(OTHER, 89000, 1, PCM, 0)) is first
     q.discard(OTHER)
     assert q.take() is None
 

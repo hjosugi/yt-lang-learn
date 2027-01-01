@@ -19,6 +19,19 @@ class YouTubeError(RuntimeError):
     pass
 
 
+def membership_required(error: Exception) -> bool:
+    return isinstance(error, YouTubeError) and bool(
+        re.search(
+            r"members?[- ]only|join this channel to (?:get )?access|メンバー(?:シップ)?限定", str(error), re.I
+        )
+    )
+
+
+TAB_AUDIO = (
+    "YouTube で再生し、拡張メニューの「タブの音声認識」を開始してください。再生した部分の字幕を作れます。"
+)
+
+
 def video_id_of(value: str) -> str:
     if VIDEO_ID.fullmatch(value):
         return value
@@ -57,8 +70,8 @@ class Look:
         self.quick = not thorough
         try:
             self.info = self._read(QUICK if self.quick else {})
-        except Exception:
-            if thorough:
+        except Exception as error:
+            if thorough or membership_required(error):
                 raise
             self.quick = False
             self.info = self._read({})

@@ -27,7 +27,7 @@ const checkServer = ytllWatchServer(async () => {
     })
   }
   const failure = main.querySelector("[data-connection-failure]")
-  if (result && failure) failure.textContent = "サーバーに再接続しました。ページを読み込み直せます。"
+  if (result && failure) failure.textContent = "サーバーに接続できています。もう一度読み込んでください。"
   if (result && !message.hidden && message.hasAttribute("data-connection-failure"))
     say("サーバーに再接続しました。もう一度操作してください。", false, true)
 })
@@ -256,7 +256,9 @@ async function showExports() {
     }, false, true)
     if (["running", "waiting"].includes(job.state)) return button("キャンセル", "/cancel", { mode: job.mode })
     return el("div.bar", {},
-      job.mode === "captions" ? button(job.state === "failed" ? "もう一度試す" : "再開", "/retry") : null,
+      job.tab_only ? link(watch(job.video_id, job.last_caption),
+        job.last_caption ? "YouTube で " + clock(job.last_caption) + " から開く ↗" : "YouTube で開く ↗")
+        : job.mode === "captions" ? button(job.state === "failed" ? "もう一度試す" : "再開", "/retry") : null,
       button("一覧から外す", "/cancel", { dismiss: true }),
     )
   }
@@ -270,8 +272,8 @@ async function showExports() {
             el(
               "li",
               {},
-              el(job.state === "failed" ? "span.failed" : "span", {},
-                job.path && job.state === "done" ? "PCへの保存完了" : STATES[job.state]),
+              el(job.state === "failed" && !job.tab_only ? "span.failed" : "span", {},
+                job.tab_only ? "再生が必要" : job.path && job.state === "done" ? "PCへの保存完了" : STATES[job.state]),
               el(
                 "div",
                 {},
@@ -280,6 +282,7 @@ async function showExports() {
                   : job.title || job.video_id),
                 job.mode === "takeout" ? null : el("p.note", {}, job.mode === "full" ? "全編の字幕と翻訳" : job.mode ? "字幕の作成" : "動画の書き出し"),
                 el("p.note", {}, job.path || job.message),
+                job.last_caption ? el("p.note", {}, "最後に保存した字幕の位置　" + clock(job.last_caption)) : null,
                 job.usage?.length ? el("div.stack.tight", {},
                   el("strong", {}, "今回の全編翻訳中の使用率の変化"), usageLines(job.usage), usageNote()) : null,
               ),
@@ -293,6 +296,11 @@ async function showExports() {
       "div.bar.apart",
       {},
       el("h1", {}, "作成状況"),
+      recent.length && jobs.length + files.length > 5 ? action("翻訳依頼と使用率を見る", () => {
+        const heading = document.getElementById("recent-translations")
+        heading.focus({ preventScroll: true })
+        heading.scrollIntoView({ block: "start" })
+      }, false, true) : null,
       takeout
         ? action(paused ? "履歴の字幕取得を再開" : "履歴の字幕取得を一時停止", async () => {
             await api("/api/settings", { takeout: paused ? "on" : "off" })
@@ -343,7 +351,7 @@ export function languageName(code) {
 }
 
 async function showSettings() {
-  if (location.hash === "#settings/usage") {
+  if (["#settings/plan", "#settings/usage"].includes(location.hash)) {
     const usage = planUsage(providers)
     main.replaceChildren(usage.section)
     window.scrollTo(0, 0)
@@ -607,10 +615,10 @@ async function showSettings() {
     }
   }
   const provider = pick("capture_provider", "タブ音声の認識先",
-    { local: "このPC（Whisper）", openai: "OpenAI API（従量課金）" },
+    { local: "このPC（無料）", openai: "OpenAI API" },
     speech_api
-      ? `いつも使う認識先です。取り込みのたびに変更できます。OpenAI は音声1時間あたり約${speech_hour_usd}米ドル。「OpenAI に送信して開始」を押すまで音声は送りません。`
-      : el("span", {}, "OpenAI を使うには端末で ", el("code", {}, "ytll openai-key"), " を実行し、ページを再読み込みしてください。登録まではこのPCで認識します。"))
+      ? `次回の取り込みからの初期値です。開始前に変更できます。OpenAI は従量課金で音声1時間あたり約${speech_hour_usd}米ドルです。「OpenAI に送信して開始」を押したときだけ音声を送ります。`
+      : "このPCで認識します。OpenAI API は従量課金です。キー登録後も「OpenAI に送信して開始」を押したときだけ音声を送ります。")
   provider.querySelector('[value="openai"]').disabled = !speech_api
   if (!settings.capture_provider) {
     provider.querySelector("select").disabled = true
@@ -619,15 +627,15 @@ async function showSettings() {
   const audio = group("音声認識", provider,
     pick("asr_model", "このPCでの精度と速さ", {
       auto: "自動",
-      small: "精度優先",
-      base: "速さ優先",
-      tiny: "最軽量",
+      small: "Whisper small（精度優先）",
+      base: "Whisper base（速さ優先）",
+      tiny: "Whisper tiny（最軽量）",
     }, el("span", {id: "asr-model-note"})),
     pick(
       "asr",
-      "字幕のない録画",
-      { ahead: "このPCで全編の字幕を作る", off: "自動で作らない" },
-      "録画をこのPCで認識し、処理後に音声を削除します。",
+      "字幕のない録画の自動認識",
+      { ahead: "オン", off: "オフ" },
+      "オンにすると Whisper で全編の字幕を作り、処理後に音声を削除します。",
     ),
     number("asr_ahead_min", "優先して認識する範囲（分）", 60, "1〜60分。再生位置と一緒に範囲も先へ進みます。その後、残りを処理します。"),
     speechUsage(onPage().signal))
@@ -689,8 +697,17 @@ async function showSettings() {
     ),
   )
   let lastAudioField
+  const ahead = form.elements.namedItem("asr_ahead_min")
+  ahead.addEventListener("input", () => audio.querySelector(".saved-field")?.remove())
+  ahead.addEventListener("blur", () => {
+    if (!ahead.value) ahead.value = settings.asr_ahead_min
+  })
   form.addEventListener("change", async (event) => {
     const field = event.target
+    if (field.name === "asr_ahead_min" && !field.value) {
+      field.value = settings.asr_ahead_min
+      return
+    }
     if (saving.contains(field) || destinations.contains(field) || !field.reportValidity()) return
     if (field.dataset.language) return saveHistory()
     const { name } = field
@@ -707,10 +724,12 @@ async function showSettings() {
     if (language && settings.ai === "local" && !supportsLocal({ ...settings, ...values })) values.ai = "off"
     if (translator) translation.disabled = true
     const audioField = audio.contains(field)
+    const hadFocus = document.activeElement === field
     const feedback = audioField && el("p.note", { role: "status" }, "保存中…")
     if (audioField) {
       lastAudioField = field
       field.disabled = true
+      if (name === "asr_model") adjustAsr()
       audio.querySelector(".saved-field")?.remove()
       field.parentElement.querySelector(".failed")?.remove()
       field.parentElement.append(feedback)
@@ -750,23 +769,30 @@ async function showSettings() {
       else field.value = settings[name]
       if (audioField) {
         feedback.classList.add("failed")
-        feedback.textContent = "保存を確認できませんでした。" + error.message
+        feedback.textContent = "保存を確認できませんでした。" +
+          (error.message === disconnected ? "接続が戻ったらもう一度設定してください。" : error.message)
+        if (name === "asr_model") adjustAsr()
       } else say(error.message, true)
     } finally {
       if (translator) translation.disabled = false
-      if (audioField) field.disabled = false
+      if (audioField) {
+        field.disabled = false
+        if (hadFocus && lastAudioField === field && document.activeElement === document.body) {
+          field.focus({ preventScroll: true })
+        }
+      }
     }
   })
   form.addEventListener("submit", (event) => event.preventDefault())
   const adjustAsr = () => {
-    form.querySelector("#asr-model-note").textContent = {
-      auto: "タブの音声には base を使います。録画では先読みに余裕があると small に切り替えます。",
-      small: "時間をかけて、聞き間違いを減らします（small）。",
-      base: "処理を速めて、字幕が出るまでの待ち時間を短くします（base）。",
-      tiny: "PCの負荷を抑えます。聞き間違いが増えることがあります（tiny）。",
-    }[settings.asr_model]
-    form.elements.namedItem("asr").closest(".field").querySelector(".note").hidden = settings.asr === "off"
-    form.elements.namedItem("asr_ahead_min").closest(".field").hidden = settings.asr === "off"
+    form.querySelector("#asr-model-note").textContent = "「このPC」で次に認識する音声から適用します。" + {
+      auto: "英語・日本語のタブ音声は SenseVoice を使います。言語判定中や初回のダウンロード中（約240 MB）、その他の言語は Whisper base を使います。" +
+        (settings.asr === "off" ? "" : "録画は先読みに余裕があれば Whisper small に切り替えます。"),
+      small: "Whisper small を使います。処理に時間がかかることがあります。",
+      base: "Whisper base を使います。small よりも速く字幕を作ります。",
+      tiny: "Whisper tiny でPCの負荷を抑えます。聞き間違いが増えることがあります。",
+    }[form.elements.namedItem("asr_model").value]
+    ahead.closest(".field").hidden = settings.asr === "off"
   }
   adjustAsr()
   main.replaceChildren(el("h1", {}, "設定"), form)
@@ -802,7 +828,7 @@ export async function open() {
   const route = location.hash.split("?")[0].match(/^#(practice|read|visits)\/([\w-]{11})(?:\/(\d{1,12}))?$/)
   const video = route?.[2]
   main.querySelectorAll(".transport").forEach((node) => node.controller.dispose())
-  const name = ["#settings/translation", "#settings/usage", "#settings/storage", "#settings/history", "#settings/audio"].includes(location.hash) ? "settings" : video
+  const name = ["#settings/translation", "#settings/plan", "#settings/usage", "#settings/storage", "#settings/history", "#settings/audio"].includes(location.hash) ? "settings" : video
     ? "history"
     : Object.hasOwn(PAGES, location.hash.slice(1))
       ? location.hash.slice(1)
@@ -818,6 +844,7 @@ export async function open() {
   } catch (error) {
     if (active.signal.aborted) return
     main.replaceChildren(el("div.stack", {},
+      name === "exports" ? el("h1", {}, "作成状況を読み込めませんでした") : null,
       error.message === disconnected
         ? el("p", { role: "alert", "data-connection-failure": "" }, error.message)
         : el("p.failed", {role:"alert"}, error.message),

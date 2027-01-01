@@ -54,8 +54,70 @@ def test_draft_polling_cannot_starve_translation(engine, monkeypatch):
         rng.shuffle(work)
         for poll in work:
             poll()
-    assert calls == [3] * 5
+    assert calls == [1] + [2] * 7
     assert [r["tr"] for r in engine.store.cues(VIDEO, "ja")] == ["訳"] * 15
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "hermes", "muse"])
+def test_first_live_caption_streams_immediately_and_slow_answer_counts_towards_wait(
+    engine, monkeypatch, provider
+):
+    clock = [1000]
+    monkeypatch.setattr("ytll.engine.time.monotonic", lambda: clock[0])
+    store = engine.store
+    store.update_settings({"ai": provider})
+    engine.views[VIDEO] = Viewing(seen=1000)
+    starts = []
+
+    def run(name, prompt, level, *, on_text, **kwargs):
+        starts.append(clock[0])
+        data = json.loads(prompt.split("\n\n")[-1])
+        assert len(data["lines"]) == 1
+        row = LINES[len(starts) - 1]
+        on_text('{"s":"bar","c":[[0,"途中"]')
+        assert engine.player_cues(VIDEO, "ja", row.start, row.end)[0]["tr"] == "途中"
+        assert not store.cues(VIDEO, "ja", row.start, row.end)[0]["tr"]
+        return '{"c":[[0,"完了"]]}'
+
+    engine.ai._run = run
+    store.add_units(VIDEO, LINES[:1])
+    assert engine._translate_next()
+    clock[0] += 1
+    store.add_units(VIDEO, LINES[1:2])
+    assert not engine._translate_next()
+    clock[0] += 8
+    assert engine._translate_next()
+    assert starts == [1000, 1009]
+    assert not engine._previews
+
+
+def test_abandoned_live_fragment_has_a_deadline(engine, monkeypatch):
+    clock = [1000]
+    monkeypatch.setattr("ytll.engine.time.monotonic", lambda: clock[0])
+    engine.store.add_units(VIDEO, [Unit(1000, 2000, "A piece of")])
+    args = (engine.store.video(VIDEO), Viewing(seen=1000), engine.store.settings(), 60)
+    assert engine.next_batch(*args) is None
+    clock[0] += 2
+    assert engine.next_batch(*args)
+
+
+def test_archive_short_first_batch_then_normal_read_ahead(engine):
+    s = engine.store
+    s.set_video(VIDEO, source="auto:en", live="")
+    units = [Unit(i * 2000, i * 2000 + 1700, f"Line {i}.") for i in range(240)]
+    s.add_units(VIDEO, units)
+    args = (s.video(VIDEO), Viewing(seen=float("inf")), s.settings() | {"ai_ahead_min": 10}, 160)
+    assert engine.next_batch(*args) == units[:8]
+    s.add_cues(VIDEO, "ja", [(u, "完了") for u in units[:8]], "codex:best")
+    assert engine.next_batch(*args) == units[8:168]
+
+
+def test_scene_text_cannot_fake_a_streamed_line():
+    scene = json.dumps('text "c":[[0,"fake"]]', ensure_ascii=False)
+    start = '{"s":' + scene + ',"c":[[0,"飲む？"]'
+    for end in range(len(start)):
+        assert ai.completed_prefix(start[:end], LINES, "en", set()) == []
+    assert ai.completed_prefix(start, LINES, "en", set()) == [(LINES[0], "飲む？")]
 
 
 def test_bounded_neighbours_and_scene_breaks(engine):
@@ -335,18 +397,22 @@ def test_resume_archive_starts_at_the_visible_line_with_previous_context(engine)
         assert before[-1] == f"Line {pos // 2000 - visible}."
 
 
-def test_provisional_label_only_when_agent_can_replace_the_local_translation(engine):
+def test_polling_hint_only_when_agent_can_replace_the_local_translation(engine):
     s = engine.store
     s.add_units(VIDEO, LINES)
     s.add_cues(VIDEO, "ja", [(LINES[0], "端末")], quality.LOCAL)
     s.add_cues(VIDEO, "ja", [(LINES[1], "はい")], "edited")
-    assert [r.get("draft", False) for r in engine.player_cues(VIDEO, "ja", 0, 6000)] == [True, False, False]
-    assert all("draft" not in r for r in s.cues(VIDEO, "ja"))
+    assert [r.get("updating", False) for r in engine.player_cues(VIDEO, "ja", 0, 6000)] == [
+        True,
+        False,
+        False,
+    ]
+    assert all("updating" not in r for r in s.cues(VIDEO, "ja"))
     for mode in ("local", "off"):
         rev = s.video(VIDEO)["rev"]
         s.update_settings({"ai": mode})
         assert s.video(VIDEO)["rev"] > rev
-        assert all("draft" not in r for r in engine.player_cues(VIDEO, "ja", 0, 6000))
+        assert all("updating" not in r for r in engine.player_cues(VIDEO, "ja", 0, 6000))
 
 
 def test_reading_and_search_recognize_drafts_without_masking_an_agent_error(engine):
@@ -361,4 +427,4 @@ def test_reading_and_search_recognize_drafts_without_masking_an_agent_error(engi
     for mode in ("claude", "local"):
         store.update_settings({"ai": mode})
         data = reader.window(store, store.video(VIDEO), "ja", query="仮の文", raw=True)
-        assert data["rows"] and all(r.get("draft", False) == (mode == "claude") for r in data["rows"])
+        assert data["rows"] and all(r.get("updating", False) == (mode == "claude") for r in data["rows"])

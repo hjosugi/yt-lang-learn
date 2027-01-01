@@ -87,7 +87,7 @@ def _status(store):
     for period, label in (("today", "今日"), ("month", "今月")):
         m = report[period]
         print(
-            f"{label}　Whisper（このPC）{_duration(m['local_seconds'])}　OpenAI API {_duration(m['api_seconds'])} "
+            f"{label}　このPC（無料）{_duration(m['local_seconds'])}　OpenAI API {_duration(m['api_seconds'])} "
             f"成功 {m['calls']:,}回　推定 {_cost(m['usd'])}　失敗 {m['failed']:,}回　応答未確認 {m['unconfirmed']:,}回"
         )
     print("このPCの成功分から特典適用前の料金を推定しています。テストを含み、応答未確認分は含みません。")

@@ -44,7 +44,7 @@ def read_groups(cues, lang, target):
                 and row["end"] - previous["start"] <= 10_000
                 and len(row["text"]) + len(previous["text"]) <= 128
                 and bool(row["tr"]) == bool(previous["tr"])
-                and row.get("draft") == previous.get("draft")
+                and row.get("updating") == previous.get("updating")
                 and not row.get("turn")
                 and row.get("speaker") == previous.get("speaker")
             ):

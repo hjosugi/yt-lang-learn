@@ -1,5 +1,5 @@
 import { action, api, clock, day, el, link, main, modal, say, watch } from "./app.js"
-import { resumeAt, thumbnail, videoMenu, recognitionButton } from "./videos.js"
+import { resumeAt, thumbnail, videoImage, videoMenu, recognitionButton } from "./videos.js"
 import { transport, stopSound, icon, passagePlayer, selectedSpan, spokenText } from "./player.js"
 import { phraseButton } from "./scenes.js"
 import { reader } from "./reader.js"
@@ -15,6 +15,7 @@ function sceneList(cards, selected, choose, daily) {
   cards.forEach((card, index) => {
     const button = el("button.scene-pick", { type: "button", onclick: () => choose(index) })
     if (index === selected) button.setAttribute("aria-current", "step")
+    if (daily && card.video_id) button.append(videoImage(card.video_id))
     button.append(
       el("span.pick-label", {}, el("time", {}, clock(card.start)), card.reason || "練習"),
       el(
@@ -419,13 +420,25 @@ export async function showReview() {
       main.querySelector("h1")?.focus()
     }
     side.replaceChildren()
+    let notice = null
+    if (data.pending) {
+      const { video_id, title, at } = data.pending
+      notice = el(
+        "div.stack.tight",
+        {},
+        el("h2", {}, ["cancelled", "dismissed"].includes(data.pending.state) ? "字幕取得を中止した聞き逃し"
+          : data.pending.state === "failed" ? "字幕取得に失敗した聞き逃し" : "字幕待ちの聞き逃し"),
+        el("a", { href: "#practice/" + video_id + "/" + at }, clock(at) + "　" + (title || "動画で確認")),
+        data.pending.state && data.pending.state !== "dismissed" ? el("a", { href: "#exports" }, "作成状況を開く") : null,
+      )
+    }
     if (current) {
       session.selected = id(current)
       const label = el(
         "div.lesson-title.bar",
         {},
-        el("h2", {}, current.reason || "聞き取り"),
-        current.video_id ? el("time", {}, clock(current.start)) : null,
+        current.reason !== "視聴した動画" ? current.reason : null,
+        current.video_id ? el("time", {}, "出題位置 " + clock(current.start)) : null,
         current.video_id
           ? el("a", { href: "#read/" + current.video_id + "/" + current.start }, "前後の字幕")
           : null,
@@ -436,7 +449,9 @@ export async function showReview() {
       exercise.querySelector("#attempt")?.addEventListener("input", () => {
         session.attempts.set(id(current), current.attempt)
       })
-      group.replaceChildren(label, el("p.note", {}, current.title || "保存したフレーズ"), exercise)
+      const title = el("div.lesson-video", {}, current.video_id ? videoImage(current.video_id) : null,
+        el("h2", { tabIndex: -1 }, current.title || "保存したフレーズ"))
+      group.replaceChildren(title, label, exercise)
       if (current.video_id)
         group.append(
           el(
@@ -447,7 +462,13 @@ export async function showReview() {
           ),
         )
       side.append(
-        el("section", {}, el("h2", {}, (date ? "この日の問題 " : "残り ") + cards.length + "問"), sceneList(cards, index, choose, true)),
+        el("section", {}, el("h2", {}, (date ? "この日の問題 " : "残り ") + cards.length + "問"),
+          sceneList(cards, index, (next) => {
+            choose(next)
+            const header = Math.max(0, document.querySelector(".top").getBoundingClientRect().bottom)
+            if (group.getBoundingClientRect().top < header) group.scrollIntoView({ block: "start", behavior: "instant" })
+            group.querySelector(".lesson-video h2").focus({ preventScroll: true })
+          }, true)),
       )
     } else {
       group.replaceChildren(
@@ -463,6 +484,7 @@ export async function showReview() {
         !data.done && !data.pending
           ? el("p", {}, "YouTube の再生中に Alt + M で聞き逃した場面を残すか、視聴履歴から動画を追加してください。")
           : "",
+        notice,
         el("a.btn.btn-outline-secondary", { href: "#history" }, "履歴から動画を選ぶ"),
       )
       if (data.latest_miss) {
@@ -472,18 +494,7 @@ export async function showReview() {
       }
       if (data.done >= data.limit) group.append(el("p.note", {}, "次の更新は午前4時です。"))
     }
-    if (data.pending) {
-      const { video_id, title, at } = data.pending
-      side.append(
-        el(
-          "div.stack.tight",
-          {},
-          el("h2", {}, ["cancelled", "dismissed"].includes(data.pending.state) ? "字幕取得を中止した聞き逃し"
-            : data.pending.state === "failed" ? "字幕取得に失敗した聞き逃し" : "字幕待ちの聞き逃し"),
-          el("a", { href: "#practice/" + video_id + "/" + at }, clock(at) + "　" + (title || "動画で確認")),
-        ),
-      )
-    }
+    if (current && notice) side.append(notice)
     if (data.muse)
       side.append(
         el(
@@ -583,6 +594,10 @@ export async function practice(id, mode = "practice", at = null) {
   main.replaceChildren(area)
   if (mode !== "visits" && !data.has_captions && !cards.some((card) => card.text)) {
     const { state, message } = data.caption_job ?? {}
+    if (data.caption_job?.tab_only) {
+      place.append(el("p", {}, message), link(watch(id, from), "YouTube で開く ↗"))
+      return
+    }
     const active = state === "waiting" || state === "running"
     const label = {
       failed: "字幕を取得できませんでした。", cancelled: "字幕の取得をキャンセルしました。",
@@ -613,6 +628,7 @@ export async function practice(id, mode = "practice", at = null) {
   }
   if (mode === "visits") {
     if (data.usage?.total.length) place.append(videoUsage(data.usage))
+    else place.append(el("p.note", {}, "この動画には翻訳プランの使用率の記録がありません。"))
     const list = el("ol.lines.visits")
     const more = action("以前の記録を表示", async () => {
       const next = await api(path + "&offset=" + list.children.length)

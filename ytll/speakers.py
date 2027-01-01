@@ -15,6 +15,7 @@ import json
 import subprocess
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
 
 from .ai import AIError
@@ -74,13 +75,36 @@ def _load(folder: Path):
     return so.OfflineSpeakerDiarization(config), so.SpeakerEmbeddingExtractor(voice)
 
 
+def _solo(segments):
+    """Only learn a voice or assign its name where just that person was heard."""
+    edges = []
+    for start, end, speaker in segments:
+        if start < end:
+            edges.extend(((start, speaker, 1), (end, speaker, -1)))
+    active = Counter()
+    previous = 0
+    clean = []
+    for at, speaker, change in sorted(edges):
+        if at > previous and len(active) == 1:
+            only = next(iter(active))
+            if clean and clean[-1][1:] == [previous, only]:
+                clean[-1][1] = at
+            else:
+                clean.append([previous, at, only])
+        active[speaker] += change
+        if not active[speaker]:
+            del active[speaker]
+        previous = at
+    return clean
+
+
 def analyse(models, samples) -> dict:
     """{"segments": [[start_ms, end_ms, local speaker]], "prints": {local speaker: vector}}"""
     import numpy as np
 
     diarizer, extractor = models
     found = diarizer.process(samples).sort_by_start_time() if len(samples) >= RATE // 2 else []
-    segments = [[round(s.start * 1000), round(s.end * 1000), int(s.speaker)] for s in found]
+    segments = _solo((round(s.start * 1000), round(s.end * 1000), int(s.speaker)) for s in found)
     prints = {}
     for speaker in {s[2] for s in segments}:
         # Long stretches first: they carry one voice more often than short ones do.
