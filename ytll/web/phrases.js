@@ -303,6 +303,13 @@ export async function showPhrases() {
   search.onkeydown = (e) => {
     if (e.key === "Enter" && !e.isComposing) find()
   }
+  // Pick up bookmarks from the extension without interrupting practice or an edit.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || current || document.querySelector(".modal.show")) return
+    load(offset).catch((error) => {
+      if (!signal.aborted) say(error.message, true)
+    })
+  }, { signal })
   signal.addEventListener(
     "abort",
     () => {

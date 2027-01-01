@@ -124,19 +124,31 @@ function buildRow(group) {
     row.querySelector(".save-error, .save-note")?.remove()
     // A saved excerpt must not turn into a second, whole-line bookmark by accident.
     const picked = selection?.toString().trim()
+    const range = picked ? selection.getRangeAt(0) : null
     if ((marks.has(key) && !picked) || (picked && phrase.text !== picked)) {
       const note = make("p", "note save-note", picked
         ? "保存する部分を原文から選んでください。"
-        : "この字幕から保存済みです。追加する部分を原文から選んでください。")
+        : "別の部分を保存するには原文から選んでください。削除は「フレーズ」の「フレーズを開く」からできます。")
       note.setAttribute("role", "status")
       row.append(note)
       return
     }
+    save.disabled = true
+    save.setAttribute("aria-busy", "true")
     try {
       const saved = await ytllApi("/api/phrases", phrase)
       if (phrase.video_id !== videoId) return
       marks.add(key)
       row.markSaved()
+      // A slow save must not clear a different phrase selected in the meantime.
+      if (range && selection.rangeCount && selection.getRangeAt(0) === range && selection.toString().trim() === picked) {
+        selection.removeAllRanges()
+      }
+      if (pointed === save) aimAt(null)
+      else if (range && tracking()) {
+        follow(ms)
+        centerCurrent()
+      }
       $("saved").textContent = saved.new ? "フレーズを保存しました" : "このフレーズは保存済みです"
       chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
@@ -145,6 +157,9 @@ function buildRow(group) {
       failure.setAttribute("role", "alert")
       row.append(failure)
       pauseTracking()
+    } finally {
+      save.disabled = false
+      save.removeAttribute("aria-busy")
     }
   })
   row.group = group
@@ -227,6 +242,14 @@ addEventListener("wheel", (event) => {
 addEventListener("touchmove", pauseTracking, { passive: true })
 $("list").addEventListener("focusin", (event) => {
   if (event.target.matches(":focus-visible:not(li)")) pauseTracking()
+})
+$("toggle-tools").addEventListener("keydown", (event) => {
+  if (event.key !== "Tab" || event.shiftKey || !$("tools").hidden || !following()) return
+  // Enter the transcript at the playhead. Shift+Tab can still reach older lines.
+  const time = playheadRow()?.querySelector(".when")
+  if (!time) return
+  event.preventDefault()
+  time.focus()
 })
 addEventListener("keydown", (event) => {
   if (event.target === $("query") || event.defaultPrevented) return
@@ -389,6 +412,7 @@ async function search(offset) {
 
 function reset(id) {
   videoId = id
+  readingY = null
   marks.clear()
   if (id) loadMarks()
   captionKey = null
@@ -489,22 +513,29 @@ async function loadMarks() {
 }
 
 let phraseRequest = 0
-async function showPhrases(offset = 0) {
+let phraseOffset = 0
+async function showPhrases(offset = 0, refreshOnly = false) {
   const request = ++phraseRequest
+  phraseOffset = offset
   const here = document.querySelector("[name=range][value=video]")
   if (!videoId) document.querySelector("[name=range][value=all]").checked = true
   else if (here.disabled) here.checked = true
   here.disabled = !videoId
   const all = !here.checked
   const list = $("phrase-list")
-  list.replaceChildren()
-  $("phrase-pager").hidden = $("phrase-more").hidden = true
-  $("phrase-note").textContent = "読み込み中…"
+  if (!refreshOnly) {
+    list.replaceChildren()
+    $("phrase-pager").hidden = $("phrase-more").hidden = true
+    $("phrase-note").textContent = "読み込み中…"
+  }
   try {
     const params = new URLSearchParams({ view: "panel", offset })
     if (!all && videoId) params.set("video", videoId)
     const page = await ytllApi("/api/phrases?" + params)
     if (request !== phraseRequest) return
+    if (offset && !page.items.length) {
+      return showPhrases(Math.max(0, Math.ceil(page.count / page.size) - 1) * page.size)
+    }
     say("")
     $("phrase-pager").hidden = page.count <= page.size
     $("phrase-prev").disabled = !offset
@@ -514,7 +545,7 @@ async function showPhrases(offset = 0) {
     $("phrase-more").onclick = $("phrase-next").onclick = () => showPhrases(offset + page.size)
     $("phrase-count").textContent = offset + 1 + "–" + (offset + page.items.length) + " / " + page.count
     list.replaceChildren(...page.items.map(phraseRow))
-    scrollTo(0, 0)
+    if (!refreshOnly) scrollTo(0, 0)
     $("phrase-note").textContent = page.items.length
       ? ""
       : all
@@ -523,7 +554,7 @@ async function showPhrases(offset = 0) {
   } catch (error) {
     if (request === phraseRequest) {
       $("phrase-note").textContent = ""
-      say("フレーズを読み込めませんでした。" + error.message, true)
+      say("フレーズを読み込めませんでした。" + error.message + "。「フレーズ」をもう一度押すと再試行できます。", true)
     }
   }
 }
@@ -553,6 +584,12 @@ function phraseRow(phrase) {
 
 for (const radio of document.querySelectorAll("[name=range]")) radio.addEventListener("change", () => showPhrases())
 
+// The library can edit or delete phrases without going through extension storage.
+addEventListener("focus", () => {
+  if ($("phrases").hidden) loadMarks()
+  else showPhrases(phraseOffset, true)
+})
+
 // ---- settings -------------------------------------------------------------------------------
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -571,8 +608,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // ---- tabs -----------------------------------------------------------------------------------
 
 const tabs = [$("tab-lines"), $("tab-phrases")]
+let readingY = null
 
 function openTab(tab) {
+  if (!$("lines").hidden) readingY = !$("follow").checked && !query() ? scrollY : null
   for (const each of tabs) {
     const on = each === tab
     each.setAttribute("aria-selected", String(on))
@@ -591,7 +630,11 @@ function openTab(tab) {
     ++phraseRequest
     loadMarks()
     if (query()) search(resultPage?.offset ?? 0)
-    else render()
+    else if (readingY !== null && !$("follow").checked) {
+      resizeList()
+      scrollTo({ top: readingY, behavior: "instant" })
+      readingY = null
+    } else render()
   }
 }
 
