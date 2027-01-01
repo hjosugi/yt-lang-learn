@@ -343,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
             str(body.get("channel") or "")[:200],
             whole(body.get("duration")),
             bool(body.get("playing")),
+            visible=whole(body.get("visible", 1)),
         )
         if keep and (body.get("session") or body.get("playing") or body.get("watched")):
             self.app.archive.enqueue(video)
@@ -551,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                 answer["total"] = self.store.row("SELECT count(*) AS n FROM units WHERE video_id=?", video)[
                     "n"
                 ]
-            cues = self.store.cues(video, target, start, end)
+            cues = self.engine.player_cues(video, target, start, end)
             answer["cues"] = turns.annotate(self.store, video, timing.annotate(self.store, video, cues))
             answer["speakers"] = turns.names(self.store, video)
         return answer

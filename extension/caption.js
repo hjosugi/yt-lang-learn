@@ -17,7 +17,9 @@ const YtllCaption = (() => {
       overflow-wrap: anywhere; text-wrap: balance; word-break: auto-phrase; }
     .cue[aria-current] { outline: .08em solid var(--source); outline-offset: -.08em; }
     .cue.past { opacity: .82; }
-    .who { color: var(--voice); font-size: max(12px, .72em); font-weight: 700; line-height: 1.5; }
+    .who, .draft { font-size: max(12px, .72em); font-weight: 700; line-height: 1.5; }
+    .who { color: var(--voice); }
+    .draft { margin-inline-end: .5em; white-space: nowrap; }
     .source { color: var(--source); }
     .target { color: var(--target); }
     .dash::before { content: "– " / ""; }
@@ -95,6 +97,13 @@ const YtllCaption = (() => {
     }
     if (settings.target && cue.tr) {
       const translation = line("target", cue.tr, target)
+      if (cue.draft) {
+        const label = document.createElement("span")
+        label.className = "draft"
+        label.lang = "ja"
+        label.textContent = "仮訳"
+        translation.prepend(label)
+      }
       if (settings.hideTarget && settings.source) translation.classList.add("veiled")
       lines.push(translation)
     }

@@ -146,3 +146,18 @@ test("every voice can be read on both grounds", () => {
     assert.ok(contrast(dark, "#080808") >= 4.5 && contrast(dark, "#371d23") >= 4.5, dark)
   }
 })
+
+test("keep provisional text distinct from final translations and out of the saved wording", () => {
+  const first = { ...cue(0, 1000, "More", "もう"), draft: true }
+  const next = { ...cue(1000, 2000, "shots!", "一杯！"), draft: true }
+  const done = cue(2000, 3500, "Yes.", "はい。")
+  assert.deepEqual(ytllGroup([first, next, done], "long"), [
+    { ...cue(0, 2000, "More shots!", "もう一杯！"), draft: true },
+    done,
+  ])
+})
+
+test("sense keeps full-length replies on their own clock, even without speaker labels", () => {
+  const lines = [cue(0, 4000, "We got a puppy, too."), cue(4000, 8000, "You did?")]
+  assert.deepEqual(ytllGroup(lines, "sense"), lines)
+})

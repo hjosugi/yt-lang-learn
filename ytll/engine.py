@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 
 from . import ai as ai_module
-from . import localmt, quality, speakers, speech, speech_usage, timing, turns
+from . import localmt, quality, speakers, speech, speech_usage, subtitle_context, timing, turns
 from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, cached_loop, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
@@ -33,6 +33,8 @@ class Viewing:
     local_text: bool = False  # finish existing captions locally, never consent to an agent call
     local_audio: bool = False
     job: int = 0  # start in milliseconds, or 0 for ordinary playback
+    resume: int = 0  # first position after opening or seeking in an archive
+    visible: int = 1
 
 
 class Engine:
@@ -56,6 +58,8 @@ class Engine:
         self._fetching: set[str] = set()
         self._tries: dict[tuple, int] = {}
         self._first_pending: dict[str, float] = {}
+        self._scenes: dict[str, subtitle_context.Scene] = {}
+        self._previews: dict[tuple[str, str], list] = {}
         self._recent_audio = deque(maxlen=128)
         self._speech_hint: dict[str, tuple[str, int]] = {}
         self._audio = LiveQueue()
@@ -87,7 +91,16 @@ class Engine:
     # ---- what the browser tells us ---------------------------------------------------
 
     def report(
-        self, video_id: str, pos: int, watched: int, title="", channel="", duration=0, playing: bool = False
+        self,
+        video_id: str,
+        pos: int,
+        watched: int,
+        title="",
+        channel="",
+        duration=0,
+        playing: bool = False,
+        *,
+        visible=1,
     ) -> None:
         """Called every few seconds during playback."""
         self.store.touch_video(video_id, title, channel, duration)
@@ -96,6 +109,9 @@ class Engine:
             self.store.record_watch(video_id, pos, watched)
         with self._lock:
             view = self.views.setdefault(video_id, Viewing())
+            if not view.seen or pos < view.pos - 2000 or pos > view.pos + 25_000:
+                view.resume = pos
+            view.visible = min(3, max(1, visible))
             view.pos, view.seen = pos, time.monotonic()
         video = self.store.video(video_id)
         if self.needs_fetch(video):
@@ -206,6 +222,7 @@ class Engine:
             self._epoch[video_id] = self._epoch.get(video_id, 0) + 1
             self._speech_hint.pop(video_id, None)
             self._first_pending.pop(video_id, None)
+            self._forget_translation(video_id)
             self.status.pop(video_id, None)
             self.retry(video_id)
         self.wake()
@@ -231,6 +248,7 @@ class Engine:
             self._audio.discard(video_id)
             self.status.pop(video_id, None)
             self._first_pending.pop(video_id, None)
+            self._forget_translation(video_id)
             self._speech_hint.pop(video_id, None)
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
             self._clear_audio(video_id)
@@ -375,6 +393,7 @@ class Engine:
                     return False
                 if self.store.units(video_id) != units:
                     self._epoch[video_id] = epoch + 1
+                    self._forget_translation(video_id)
                     self.store.drop_subtitles(video_id)
                     self.store.add_units(video_id, units)
                 turns.save(self.store, video_id, begins)
@@ -799,6 +818,7 @@ class Engine:
         self.store.add_units(vid, units)
         timing.save(self.store, vid, fresh, "whisper")
         self._epoch[vid] = self._epoch.get(vid, 0) + 1  # discard in-flight translations of the loop
+        self._forget_translation(vid)
 
     def listen_slot(self, video: dict, slot: int, audio, model: str) -> None:
         video_id = video["id"]
@@ -863,6 +883,18 @@ class Engine:
         # Start when half the lead is used up, then take a full batch: a few large calls
         # instead of one call for every line that comes into range.
         near = untried(self.store.pending_units(video_id, target, begin, view.pos + ahead // 2, below))
+        if not local and view.resume and not video["source"].startswith("live"):
+            # After a seek the player may display the previous reply too. Include it
+            # in this request only when adjacent, skipping the rest of the 45s backlog.
+            anchor = min(view.resume, view.pos)
+            at = next((i for i, u in enumerate(near) if u.end > anchor), len(near))
+            for _ in range(min(view.visible, size) - 1):
+                if not 0 < at < len(near) or near[at].start - near[at - 1].end > subtitle_context.GAP:
+                    break
+                if self.store.units(video_id, near[at - 1].start + 1, near[at].start):
+                    break
+                at -= 1
+            near = near[at:]
         if local:  # small batches cost nothing extra here: begin with what is being said
             soon = (i for i, u in enumerate(near) if u.end > view.pos and u.start < view.pos + 20_000)
             at = next(soon, None)
@@ -879,7 +911,10 @@ class Engine:
                 below = 0  # catching up on a whole video never redoes what it already has
             near = untried(self.store.pending_units(video_id, target, 0, 1 << 60, below))
         if not near:
-            self._first_pending.pop(video_id, None)
+            # The draft worker usually runs out of work first. It must never reset the
+            # agent's clock, or a live stream can stay on word-for-word drafts forever.
+            if not draft:
+                self._first_pending.pop(video_id, None)
             return None
         # Do not send a long transcript to an agent just because it fits in the batch.
         first = near[0].start
@@ -915,6 +950,13 @@ class Engine:
             # More is on its way. Wait a little for whole sentences, less when we are already late.
             since = self._first_pending.setdefault(video_id, time.monotonic())
             patience = 6 if video["source"].startswith("live") or batch[0].start < view.pos + 20_000 else 40
+            # With drafts already visible, let tiny batches collect one more audio block.
+            if (
+                patience == 6
+                and len(batch) < 3
+                and not self.store.pending_units(video_id, target, batch[0].start, batch[-1].start + 1)
+            ):
+                patience = 10
             if time.monotonic() - since < patience:
                 return None
             # A live PCM block can end in mid-sentence. Translate the finished
@@ -1016,24 +1058,67 @@ class Engine:
             self._retire(video_id, video, view, settings)
         return False
 
+    def _forget_translation(self, video_id):
+        self._scenes.pop(video_id, None)
+        self.ai.forget(video_id)
+        for key in list(self._previews):
+            if key[0] == video_id:
+                self._previews.pop(key, None)
+
+    def player_cues(self, video_id, target, start, end):
+        with self._lock:
+            rows = self.store.cues(video_id, target, start, end)
+            settings = self.store.settings()
+            if settings["ai"] not in ("local", "off"):
+                rows = subtitle_context.overlay(rows, self._previews.get((video_id, target)))
+        return quality.mark_drafts(rows, settings)
+
     def translate(self, video: dict, batch: list, choice: str, *, job=0) -> None:
         if choice == "local":
             return self._translate_here(video, batch)
         video_id, target = video["id"], self.target(video)
         epoch = self._epoch.get(video_id, 0)
         settings = self.store.settings()
-        before = [u.text for u in self.store.units(video_id, batch[0].start - 20_000, batch[0].start)][-4:]
-        after = [u.text for u in self.store.units(video_id, batch[-1].start + 1, batch[-1].start + 15_000)][
-            :3
-        ]
-        earlier = tuple(
-            (cue["text"], cue["tr"])
-            for cue in self.store.cues(video_id, target, max(0, batch[0].start - 30_000), batch[0].start)
-            if cue["tr"] and quality.rank(cue["engine"]) > quality.rank(quality.LOCAL)
-        )[-4:]
+        before, after = subtitle_context.nearby(self.store, video_id, batch)
+        languages = (video["lang"], target)
+        scene = self._scenes.get(video_id)
+        if scene and not scene.follows(languages, batch[0].start):
+            scene = None
+        changes = turns.starts(self.store, video_id, batch[0].start, batch[-1].end)
+        # Mark long gaps in the same call. Sparse captions must not cost one request per line.
+        breaks = {
+            b.start for a, b in zip(batch, batch[1:], strict=False) if b.start - a.end > subtitle_context.GAP
+        }
+        changes.update(breaks)
         level = settings["ai_quality"]
+        preview_key = (video_id, target)
+        last_preview = float("-inf")
+
+        def preview(text):
+            nonlocal last_preview
+            if text and time.monotonic() - last_preview < 0.6:
+                return
+            partial = ai_module.completed_prefix(text, batch, video["lang"], changes) if text else []
+            if text and not partial:
+                return
+            with self._lock:
+                if epoch != self._epoch.get(video_id, 0):
+                    return
+                if partial and self._previews.get(preview_key) != partial:
+                    self._previews[preview_key] = partial
+                    last_preview = time.monotonic()
+                    self.store.bump(video_id)
+                elif not text and self._previews.pop(preview_key, None):
+                    self.store.bump(video_id)
+
+        def parse(value):
+            cues = ai_module.read_cues(value, batch, video["lang"], changes)
+            hint = value.get("s")
+            return cues, " ".join(hint.split())[:64] if isinstance(hint, str) else ""
+
+        received = False
         try:
-            provider, cues = self.ai.ask(
+            provider, (cues, hint) = self.ai.ask(
                 choice,
                 lambda _provider: ai_module.cue_prompt(
                     batch,
@@ -1042,15 +1127,21 @@ class Engine:
                     video["lang"],
                     target,
                     open_end=bool(after) and len(batch) >= 8,
-                    turns=turns.starts(self.store, video_id, batch[0].start, batch[-1].end),
-                    about=" / ".join(filter(None, (video["title"], video["channel"]))),
-                    earlier=earlier,
+                    turns=changes,
+                    about=" / ".join(filter(None, (video["title"][:88], video["channel"][:30]))),
+                    scene=scene.hint if scene else "",
                 ),
-                lambda value: ai_module.read_cues(value, batch),
+                parse,
                 level,
                 settings=settings,
                 on_start=lambda provider: self.meter.start(video_id, job, provider),
+                on_text=preview if len(batch) > 1 else None,
+                cache_video=video_id,
+                cache_if=lambda result: all(
+                    any(c.start <= u.start < c.end for c, _ in result[0]) for u in batch
+                ),
             )
+            received = True
         except ai_module.MuseBusy as error:
             self._say(video_id, "ai", str(error))
             return
@@ -1060,10 +1151,45 @@ class Engine:
                 self._tries[key] = self._tries.get(key, 0) + 1
             self._say(video_id, "ai", str(error))
             return
-        with self._lock:
+        finally:
+            if not received:
+                preview("")
+        with self._lock, self.store.transaction():
+            # Never show an old draft between the last streamed row and its final commit.
+            preview("")
             if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
+                self._forget_translation(video_id)
+                return
+            # New edits, a new subtitle track or a higher quality result can arrive mid-request.
+            original = self.store.units(video_id, batch[0].start, batch[-1].start + 1)
+            if original != batch:
+                return
+            protected = self.store.rows(
+                "SELECT start,end,engine FROM cues WHERE video_id=? AND target=? AND end>? AND start<?",
+                video_id,
+                target,
+                batch[0].start,
+                batch[-1].end,
+            )
+            cues = [
+                (u, tr)
+                for u, tr in cues
+                if not any(
+                    r["start"] < u.end
+                    and r["end"] > u.start
+                    and quality.rank(r["engine"]) >= quality.wanted(settings)
+                    for r in protected
+                )
+            ]
+            if not cues:
                 return
             self.store.add_cues(video_id, target, cues, quality.name(provider, level))
+            if breaks and not hint:
+                self._scenes.pop(video_id, None)
+            elif hint or scene:
+                self._scenes[video_id] = subtitle_context.Scene(
+                    languages, batch[0].start if hint else scene.start, cues[-1][0].end, hint or scene.hint
+                )
         rank = quality.wanted(settings)
         for unit in self.store.pending_units(video_id, target, batch[0].start, batch[-1].end, rank):
             key = (video_id, target, unit.start)
@@ -1082,22 +1208,35 @@ class Engine:
             if self.store.units(video_id, tail.start + 1, tail.end + 900):
                 groups.pop()  # its other half comes with the next batch
         whole = [Unit(g[0].start, g[-1].end, join_text([u.text for u in g], video["lang"])) for g in groups]
-        try:
-            result = self.japanese.translate(whole)
-        except AIError as error:
-            self._model_retry = time.monotonic() + 60
-            self._say(video_id, "ai", str(error))
-            return
-        with self._lock:
-            if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
+        # Publish the playing sentence(s) as soon as they finish, then fill the rest in bulk.
+        cut = 2 if video_id in self.views else len(whole)
+        for part in (whole[:cut], whole[cut:]):
+            if not part:
+                continue
+            previous = []
+            if len(part) == 1:
+                previous = self.store.units(video_id, max(0, part[0].start - 9000), part[0].start)
+            try:
+                result = self.japanese.nearby(part, previous[-1] if previous else None)
+            except AIError as error:
+                self._model_retry = time.monotonic() + 60
+                self._say(video_id, "ai", str(error))
                 return
-            # An agent may have finished the same lines meanwhile.
-            rank = quality.rank(quality.LOCAL)
-            left = self.store.pending_units(video_id, target, batch[0].start, tail.end, rank)
-            waiting = {u.start for u in left}
-            result = [(cue, tr) for cue, tr in result if cue.start in waiting]
-            self.store.add_cues(video_id, target, result, quality.LOCAL)
-            self._say(video_id, "ai", "")
+            with self._lock, self.store.transaction():
+                if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
+                    return
+                # An agent or a person may have finished some of these lines meanwhile.
+                rank = quality.rank(quality.LOCAL)
+                waiting = set(self.store.pending_units(video_id, target, part[0].start, part[-1].end, rank))
+                result = [
+                    (cue, tr)
+                    for cue, tr in result
+                    if all(u in waiting for u in batch if cue.start <= u.start < cue.end)
+                ]
+                if result:
+                    self.store.add_cues(video_id, target, result, quality.LOCAL)
+                if self.store.settings()["ai"] == "local":
+                    self._say(video_id, "ai", "")
 
     def prepare(self, video_id: str, say=print) -> None:
         """Run one foreground job. No polling of a worker that may have exhausted its retries."""

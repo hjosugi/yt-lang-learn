@@ -27,3 +27,12 @@ def wanted(settings: dict) -> int:
 
 def name(provider: str, level: str) -> str:
     return f"{provider}:{level}"
+
+
+def mark_drafts(rows, settings):
+    """Mark display copies only. A local translation is final in local-only mode."""
+    if settings["ai"] not in ("local", "off"):
+        for row in rows:
+            if row["tr"] and row["engine"] in ("local", LOCAL, "preview"):
+                row["draft"] = True
+    return rows

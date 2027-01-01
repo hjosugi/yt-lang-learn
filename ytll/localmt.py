@@ -6,6 +6,7 @@ import hashlib
 import re
 import tempfile
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -75,6 +76,8 @@ class Japanese:
     def __init__(self) -> None:
         self.model = None
         self._loading = threading.Lock()
+        self._cache = OrderedDict()
+        self._cache_lock = threading.Lock()
 
     def warm(self) -> None:
         """Load the model while subtitles are still on their way. A failure is reported when translating."""
@@ -101,7 +104,65 @@ class Japanese:
         self.target = sp.SentencePieceProcessor(model_file=str(folder / "target.spm"))
         self.model = ctranslate2.Translator(str(folder), device="cpu", compute_type="int8", intra_threads=4)
 
+    def nearby(self, units, previous=None):
+        """FuguMT has no chat history. Pair short adjacent sentences, keeping both clocks."""
+        packs = []
+        for unit in units:
+            if packs and len(packs[-1]) == 1 and self._pair(packs[-1][0], unit):
+                packs[-1].append(unit)
+            else:
+                packs.append([unit])
+        if len(units) == 1 and previous and self._pair(previous, units[0]):
+            packs[0].insert(0, previous)
+        requests = [
+            pair[0] if len(pair) == 1 else Unit(pair[0].start, pair[-1].end, " | ".join(u.text for u in pair))
+            for pair in packs
+        ]
+        result = {}
+        retry = []
+        for pair, (_, tr) in zip(packs, self.translate(requests), strict=True):
+            if len(pair) == 1:
+                result[pair[0]] = tr
+                continue
+            pieces = [part.strip() for part in re.split(r"[|｜]", tr)]
+            if len(pieces) == 2 and all(pieces):
+                result.update(zip(pair, pieces, strict=True))
+            else:
+                # A missing or extra separator makes it impossible to know whose words these are.
+                retry.extend(u for u in pair if u is not previous)
+        if retry:
+            result.update(self.translate(retry))
+        return [(u, result[u]) for u in units]
+
+    @staticmethod
+    def _pair(left, right):
+        return (
+            0 <= right.start - left.end <= 2500
+            and len(left.text) + len(right.text) <= 96
+            and not re.search(r"[|｜]", left.text + right.text)
+        )
+
     def translate(self, units: list[Unit]) -> list[tuple[Unit, str]]:
+        """Cache the exact model input, including any context, never its timing."""
+        with self._cache_lock:
+            results = {}
+            pending = {}
+            for unit in units:
+                if unit.text in self._cache:
+                    results[unit.text] = self._cache[unit.text]
+                    self._cache.move_to_end(unit.text)
+                else:
+                    pending.setdefault(unit.text, unit)
+        for unit, tr in self._infer(list(pending.values())):
+            results[unit.text] = tr
+            if tr and len(unit.text) <= 512:
+                with self._cache_lock:
+                    self._cache[unit.text] = tr
+                    while len(self._cache) > 512:
+                        self._cache.popitem(last=False)
+        return [(u, results[u.text]) for u in units]
+
+    def _infer(self, units):
         if not units:
             return []
         try:

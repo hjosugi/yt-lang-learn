@@ -360,7 +360,7 @@ class Store:
             models.validate(values, before)
             self._update(values)
             saved = self.settings()
-            if any(saved[k] != before[k] for k in ("native", "learning")):
+            if any(saved[k] != before[k] for k in ("native", "learning", "ai")):
                 self.run("UPDATE videos SET rev=rev+1")
             return saved
 

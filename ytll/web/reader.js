@@ -127,6 +127,10 @@ function editTranslation(scene, target, refresh) {
 // Keep transport and selection separate from the page so only a single clip is decoded.
 export async function reader(root, video, offline, at) {
   const id = video.id
+  function translation(node, item) {
+    YtllTime.paint(node, item.tr || "—", [], search.value.trim())
+    if (item.draft && item.tr) node.prepend(el("strong", { lang: "ja" }, "仮訳　"))
+  }
   const fromHistory = new URLSearchParams(location.hash.split("?")[1]).get("q")?.slice(0, 160)
   const search = el("input.form-control", {
     type: "search",
@@ -191,7 +195,8 @@ export async function reader(root, video, offline, at) {
       const slot = current.item.instances?.[current.item.occurrence] ?? current.item
       slot.notes = item.notes = [...(item.notes || []), note]
       slot.tr = item.tr = note.translation || item.tr
-      YtllTime.paint(current.row.querySelector(".translated"), item.tr || "—", [], search.value.trim())
+      if (note.translation) slot.draft = item.draft = false
+      translation(current.row.querySelector(".translated"), item)
       updateSelection(selection)
     } finally {
       busy.hidden = true
@@ -357,7 +362,7 @@ export async function reader(root, video, offline, at) {
     const source = row.querySelector(".original")
     const update = YtllTime.paint(source, scene.text, scene.words, search.value.trim())
     row.querySelector("time").textContent = clock(scene.start)
-    YtllTime.paint(row.querySelector(".translated"), scene.tr || "—", [], search.value.trim())
+    translation(row.querySelector(".translated"), scene)
     const tick = (ms) => {
       update(ms)
       row.classList.toggle("reading", ms >= scene.start && ms < scene.end)
@@ -445,7 +450,7 @@ export async function reader(root, video, offline, at) {
     YtllTime.paint(original, item.text, item.words, search.value.trim())
     if (offline && item.words?.length) original.classList.add("seekable")
     const tr = el("span.translated", { lang: page.target, dir: "auto" })
-    YtllTime.paint(tr, item.tr || "—", [], search.value.trim())
+    translation(tr, item)
     const time = el(
       "span.line-time",
       {},

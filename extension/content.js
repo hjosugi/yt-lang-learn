@@ -535,7 +535,7 @@
     const sessionAtRequest = viewing
     try {
       const pos = position()
-      const body = { pos, ...details(), ...cumulative() }
+      const body = { pos, visible: settings.count, ...details(), ...cumulative() }
       if (viewing) viewing.metadata = { title: body.title, channel: body.channel, duration: body.duration }
       const path = `/api/videos/${id}/watch?near=${pos}${rev === null ? "" : `&rev=${rev}`}`
       const state = await ytllApi(path, body)
@@ -543,6 +543,7 @@
       offline = false
       rev = state.rev
       live = state.video.live === "is_live"
+      const previousError = status.messages?.ai
       const before = Object.values(status.messages ?? {}).join()
       status = {
         rev: state.rev,
@@ -564,7 +565,9 @@
         regroup()
       }
       const news = Object.values(state.status)
-      if (!cues.length && news.length && news.join() !== before) say(news.at(-1))
+      if (settings.on && settings.target && state.status.ai && state.status.ai !== previousError)
+        say("翻訳を取得できません。拡張メニューで翻訳の設定を確認してください。", 6)
+      else if (!cues.length && news.length && news.join() !== before) say(news.at(-1))
     } catch (error) {
       if (id !== videoId) return
       if (viewing && viewing === sessionAtRequest) viewing.reported = -1
@@ -950,8 +953,10 @@
     updateReplay(now)
     if (recording) sendPlayhead()
     // Watched time is recorded even while subtitles are hidden: the history is about videos.
-    const wait = offline ? 15000 : recording ? 1000 : live || !cues.length ? 2000 : REPORT_MS
     const pos = position()
+    const current = groups[ytllIndexAt(groups, pos)]
+    const updating = current?.draft && pos <= current.end + 2000 && !status.messages?.ai
+    const wait = offline ? 15000 : recording || updating ? 1000 : live || !cues.length ? 2000 : REPORT_MS
     const moved = captionRange && (pos < captionRange[0] || pos >= captionRange[1])
     if (moved || (captionRange && pos > captionRange[1] - 25000)) {
       rev = null

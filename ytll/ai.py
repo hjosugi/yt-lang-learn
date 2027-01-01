@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
-from . import allowance, models
-from .text import UNSPACED, Unit, base_lang
+from . import allowance, cli_stream, models
+from .text import UNSPACED, Unit, base_lang, join_text
 
 ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Require opt-in.
 # Units per call. Codex spends about 14k tokens on its own instructions each time, so it gets
@@ -175,7 +177,14 @@ def failure_hint(provider: str, detail: str) -> str:
 
 
 def run_cli(
-    provider: str, prompt: str, level: str = "fast", timeout: int = TIMEOUT, *, settings=None, on_start=None
+    provider: str,
+    prompt: str,
+    level: str = "fast",
+    timeout: int = TIMEOUT,
+    *,
+    settings=None,
+    on_start=None,
+    on_text=None,
 ) -> str:
     if provider == "muse":
         status = allowance.check()
@@ -188,16 +197,19 @@ def run_cli(
         if on_start:
             on_start(provider)
         try:
-            done = subprocess.run(
-                args,
-                input=stdin,
-                stdin=subprocess.DEVNULL if stdin is None else None,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                cwd=cwd,
-                env=allowance.environment(),
-            )
+            if on_text and os.name == "posix":
+                done = cli_stream.run(provider, args, stdin, cwd, allowance.environment(), timeout, on_text)
+            else:
+                done = subprocess.run(
+                    args,
+                    input=stdin,
+                    stdin=subprocess.DEVNULL if stdin is None else None,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    cwd=cwd,
+                    env=allowance.environment(),
+                )
         except subprocess.TimeoutExpired as error:
             raise AIError(f"{provider} が {timeout} 秒以内に答えませんでした") from error
         except OSError as error:
@@ -222,7 +234,7 @@ def read_json(answer: str) -> dict:
         raise AIError("AI の答えに JSON がありません")
     try:
         value, _ = json.JSONDecoder().raw_decode(answer[begin:])
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise AIError("AI の答えが途中で切れているか、JSON として読めません") from error
     if not isinstance(value, dict):
         raise AIError("AI の答えの形が違います")
@@ -238,6 +250,7 @@ class AI:
         self._issues: dict[str, str] = {}
         self._busy = None
         self._lock = threading.Lock()
+        self._answers = OrderedDict()
 
     def issue(self, name: str) -> str:
         with self._lock:
@@ -261,7 +274,25 @@ class AI:
         with self._lock:
             return [name for name in installed if self._rest_until.get(name, 0) < time.monotonic()]
 
-    def ask(self, choice: str, prompt_for, check, level: str = "fast", *, settings=None, on_start=None):
+    def forget(self, video_id):
+        with self._lock:
+            for key in list(self._answers):
+                if key[0] == video_id:
+                    del self._answers[key]
+
+    def ask(
+        self,
+        choice: str,
+        prompt_for,
+        check,
+        level: str = "fast",
+        *,
+        settings=None,
+        on_start=None,
+        on_text=None,
+        cache_video=None,
+        cache_if=None,
+    ):
         """prompt_for(provider) -> prompt; check(dict) -> result, raising AIError if unusable."""
         if choice == "local":
             raise AIError("端末内翻訳では AI エージェントを呼び出しません")
@@ -270,8 +301,20 @@ class AI:
             raise MuseBusy(self._busy)
         for provider in self.candidates(choice):
             prompt = prompt_for(provider)
+            key = None
+            if cache_video and len(prompt) <= 32_000:
+                key = (cache_video, provider, models.selection(provider, level, settings), prompt)
+                with self._lock:
+                    cached = self._answers.get(key)
+                    if cached is not None:
+                        self._answers.move_to_end(key)
+                if cached is not None:
+                    # Reapply the current subtitle clock, even when the same dialogue recurs.
+                    return provider, check(cached)
             try:
-                answer = self._run(provider, prompt, level, settings=settings, on_start=on_start)
+                answer = self._run(
+                    provider, prompt, level, settings=settings, on_start=on_start, on_text=on_text
+                )
             except MuseBusy as error:
                 with self._lock:
                     self._busy = error.status
@@ -279,31 +322,33 @@ class AI:
                     self._rest_until[provider] = time.monotonic() + max(0, self._busy["until"] - time.time())
                 raise
             except AIError as error:
+                if on_text:
+                    on_text("")
                 problems.append(str(error))
                 with self._lock:
                     self._issues[provider] = failure_hint(provider, str(error))
                     self._rest_until[provider] = time.monotonic() + COOL_DOWN
                 continue
             try:
-                return provider, check(read_json(answer))
+                value = read_json(answer)
+                result = check(value)
             except AIError as error:
+                if on_text:
+                    on_text("")
                 problems.append(f"{provider}: {error}")
+                continue
+            if key and len(answer) <= 64_000 and (not cache_if or cache_if(result)):
+                with self._lock:
+                    self._answers[key] = value
+                    while len(self._answers) > 64:
+                        self._answers.popitem(last=False)
+            return provider, result
         raise AIError(
             " / ".join(problems) or "使える AI がありません (設定か、CLI のログインを確認してください)"
         )
 
 
 # ---- subtitles: correct, merge into sentences, translate ----------------------------------
-
-
-STYLE = {
-    "ja": (
-        "Japanese style: write what a Japanese speaker would really say in that situation, as professional "
-        "subtitles do. Drop pronouns such as 私 and あなた unless they are needed. Keep one speech level per "
-        "speaker, casual for casual talk. Give idioms, slang and phrasal verbs their meaning, never word by "
-        "word. Use the established Japanese form of names, games and memes.\n"
-    )
-}
 
 
 def cue_prompt(
@@ -315,69 +360,91 @@ def cue_prompt(
     open_end: bool = False,
     turns=frozenset(),
     about: str = "",
-    earlier: tuple[tuple[str, str], ...] = (),
+    scene: str = "",
 ) -> str:
+    """Keep the reusable prefix stable. Unchanged source text need not be generated again."""
     limit = 45 if base_lang(lang) in UNSPACED else 90
     data = {
-        **({"video": about} if about else {}),
-        **({"already_translated": earlier} if earlier else {}),
-        "context_before": before,
-        "lines": [
-            [index, unit.text, *(["new speaker"] if unit.start in turns else [])]
-            for index, unit in enumerate(units)
-        ],
-        "context_after": after,
+        **({"video": about[:120]} if about else {}),
+        **({"scene": scene[:64]} if scene else {}),
+        **({"before": before} if before else {}),
+        "lines": [[i, u.text, *(["!"] if u.start in turns else [])] for i, u in enumerate(units)],
+        **({"after": after} if after else {}),
     }
+    src, dst = lang_name(lang), lang_name(target)
     return (
-        f"The lines are consecutive {lang_name(lang)} subtitles, often from speech recognition.\n"
-        "1. Join neighbouring lines so that each result is one sentence or natural clause, "
-        f"at most about {limit} characters. Never reorder. Every line number belongs to exactly one result. "
-        'A line marked "new speaker" always begins a new result.\n'
-        "2. Fix punctuation, capitals and obvious recognition mistakes. Keep the speaker's wording, "
-        "slang and fillers that carry meaning. Do not paraphrase or censor. "
-        "Keep all spoken words, even at a chunk boundary. Never shorten the transcript or translation "
-        "with an ellipsis. Translate a partial clause as far as it goes without inventing an ending.\n"
-        + (
-            "If the last lines stop in the middle of a sentence that context_after continues, leave out "
-            "that unfinished sentence; it will be sent again with the rest.\n"
-            if open_end
-            else ""
-        )
-        + "3. Read the whole passage first and work out who is talking, about what, and in which mood. Then "
-        f"translate each result into natural spoken {lang_name(target)}. Use the context lines without "
-        "putting them in the answer, and stay consistent with already_translated.\n"
-        f"If a speaker switches to {lang_name(target)} for a whole utterance, keep it separate. "
-        f"Keep their actual words in the corrected text and translate that utterance into {lang_name(lang)}. "
-        "This does not apply to isolated names or loanwords.\n"
-        + STYLE.get(base_lang(target), "")
-        + 'Answer: {"c":[[first_line,last_line,"corrected text","translation"],...]}\n\n'
+        f"Spoken subtitles {src}→{dst}. Translate lines only. Read the scene and surrounding dialogue "
+        "for names, idioms, tone and ambiguous words. Distrust noisy ASR and stale hints. "
+        "Keep slang, meaning and all intelligible words. Never guess missing facts or truncate. "
+        f"Whole {dst} utterance? Translate it to {src}. "
+        + ("Natural Japanese dialogue, omit needless pronouns. " if base_lang(target) == "ja" else "")
+        + f"Group adjacent fragments by clause (~{limit} chars), never across ! (speaker/scene change). "
+        'JSON {"c":[[index,"translation"],[first,last,"translation"]]}. '
+        'For clear ASR fixes only: [first,last,"fixed source","translation"]. '
+        "Cover indices once in order. "
+        + ("May defer a final fragment continued in after. " if open_end else "")
+        + ('For a new scene, add "s": factual hint on setting/names (≤64 chars).' if about else "")
+        + "\n\n"
         + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     )
 
 
-def read_cues(value: dict, units: list[Unit]) -> list[tuple[Unit, str]]:
+def _cue(item, units, lang, turns, expected):
+    if not isinstance(item, list) or len(item) not in (2, 3, 4):
+        return None
+    first = item[0]
+    last = item[1] if len(item) > 2 else first
+    if type(first) is not int or type(last) is not int or not expected <= first <= last < len(units):
+        return None
+    if any(u.start in turns for u in units[first + 1 : last + 1]):
+        return None
+    tr = item[-1]
+    source = item[2] if len(item) == 4 else join_text([u.text for u in units[first : last + 1]], lang)
+    if not (isinstance(source, str) and isinstance(tr, str) and source.strip() and tr.strip()):
+        return None
+    return last + 1, (Unit(units[first].start, units[last].end, source.strip()), tr.strip())
+
+
+def read_cues(value: dict, units: list[Unit], lang="en", turns=frozenset()) -> list[tuple[Unit, str]]:
     """Check the answer against the lines that were sent. The times always come from us."""
-    cues: list[tuple[Unit, str]] = []
-    expected = 0
+    cues = []
+    expected = covered = 0
     rows = value.get("c")
     if not isinstance(rows, list):
         raise AIError("翻訳データを取得できませんでした")
     for item in rows:
-        if not (isinstance(item, list) and len(item) >= 4):
-            continue
-        first, last, text, tr = item[:4]
-        if type(first) is not int or type(last) is not int:
-            continue
-        if not (isinstance(text, str) and isinstance(tr, str) and text.strip() and tr.strip()):
-            continue
         # A skipped line stays untranslated and is tried again; an overlapping one is dropped.
-        if first < expected or last < first or last >= len(units):
-            continue
-        cues.append((Unit(units[first].start, units[last].end, text.strip()), tr.strip()))
-        expected = last + 1
-    covered = sum(1 for u in units if any(c.start <= u.start < c.end for c, _ in cues))
+        if result := _cue(item, units, lang, turns, expected):
+            expected, cue = result
+            covered += expected - item[0]
+            cues.append(cue)
     if covered < len(units) * 0.6:
         raise AIError(f"{len(units)} 行のうち {covered} 行しか返ってきませんでした")
+    return cues
+
+
+def completed_prefix(answer, units, lang, turns):
+    """Decode only closed array items, stopping at the first gap, malformed row or incomplete string."""
+    match = re.match(r'\s*(?:```(?:json)?\s*)?\{\s*"c"\s*:\s*\[\s*', answer)
+    if not match:
+        return []
+    decoder = json.JSONDecoder()
+    pos, expected = match.end(), 0
+    cues = []
+    while expected < len(units):
+        try:
+            item, pos = decoder.raw_decode(answer, pos)
+        except (ValueError, RecursionError):
+            break
+        result = _cue(item, units, lang, turns, expected)
+        if not result or item[0] != expected:
+            break
+        expected, cue = result
+        cues.append(cue)
+        separator = re.match(r"\s*,\s*", answer[pos:])
+        if not separator:
+            break
+        pos += separator.end()
     return cues
 
 

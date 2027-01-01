@@ -108,9 +108,10 @@ function ytllContinues(last, cue, length) {
   // Nobody finishes another person's subtitle.
   if (cue.turn || (cue.speaker && last.speaker && cue.speaker !== last.speaker)) return false
   if (pause >= 1000 || Boolean(last.tr) !== Boolean(cue.tr)) return false
+  if (Boolean(last.draft) !== Boolean(cue.draft)) return false
   if (cue.end - last.start > limit.ms || size > limit.chars) return false
   // A whole sentence stands alone, unless both are as short as "Yeah. Right."
-  return length !== "sense" || !YTLL_STOP.test(last.text) || (size <= 28 && pause < 400)
+  return length !== "sense" || !YTLL_STOP.test(last.text) || (size <= 28 && pause < 400 && cue.end - last.start <= 2500)
 }
 
 /**
@@ -139,6 +140,7 @@ function ytllGroup(cues, length) {
         end: cue.end,
         text: cue.text,
         tr: cue.tr,
+        ...(cue.draft ? { draft: true } : {}),
         ...(cue.words ? { words: cue.words } : {}),
         ...(cue.speaker ? { speaker: cue.speaker } : {}),
         // The first voice of a video is worth naming too.

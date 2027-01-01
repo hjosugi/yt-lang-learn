@@ -104,6 +104,7 @@ function buildRow(group) {
   const tr = make("p", "tr")
   tr.dir = "auto"
   YtllTime.paint(tr, group.tr, [], query())
+  if (group.draft && group.tr) tr.prepend(make("span", "draft", "仮訳"))
   words.append(text, tr)
   const save = $("save-phrase").content.firstElementChild.cloneNode(true)
   const hint = save.title
@@ -267,7 +268,8 @@ async function refresh() {
     $("review").href = "http://127.0.0.1:4820/#practice/" + videoId
   }
   if ($("title").textContent !== state.title) $("title").textContent = state.title
-  const href = "http://127.0.0.1:4820/#read/" + videoId + "/" + ms
+  const filter = query() ? "?" + new URLSearchParams({ q: query() }) : ""
+  const href = "http://127.0.0.1:4820/#read/" + videoId + "/" + ms + filter
   if ($("reader").href !== href) $("reader").href = href
   if (query() || $("lines").hidden) return
   if (state.cues) {
