@@ -242,7 +242,7 @@ function ytllNeedsAudio(state) {
 /** Ask the local server, through the service worker. Throws with a message for the viewer. */
 async function ytllApi(path, body) {
   const answer = await chrome.runtime.sendMessage({ to: "worker", type: "api", path, body })
-  if (!answer) throw new Error("拡張機能から応答がありません")
+  if (!answer) throw new Error("拡張機能の応答がありません。ページを再読み込みしてください。")
   if (answer.error) throw new Error(answer.error)
   return answer.value
 }

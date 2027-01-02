@@ -73,7 +73,7 @@ ES2004a と EN2002a の各2分から6分を使用。重なりのある語は前�
 
 ## 測定方法と限界
 
-- `scripts/packetize.cjs` が実際の拡張の `extension/offscreen.js` を読み込む。16 kHz モノラルの信号を50 msごとに渡し、無音の長さに応じて区切り、16 bit PCMに変換した。末尾50 ms未満を0で埋め、終了時の処理も実行した。単純な等分とは別の条件。
+- `tests/packetize.cjs` が実際の拡張の `extension/offscreen.js` を読み込む。16 kHz モノラルの信号を50 msごとに渡し、無音の長さに応じて区切り、16 bit PCMに変換した。末尾50 ms未満を0で埋め、終了時の処理も実行した。単純な等分とは別の条件。
 - `scripts/check_live_speech.py` が1倍速で `Engine.listen_live` に順番に渡し、一時DBに保存された字幕と単語時刻を採点した。既知の言語で従来の Whisper base と自動認識（SenseVoice INT8）を比較。アプリの保存先、個人の履歴、API は使っていない。音の再生なし。再生位置の通知や配信の遅延、混雑時の音声結合、広告、実際のブラウザーの音声処理は再現していない。
 - FLEURS の en_us と ja_jp の test.tsv から前回と同じ文IDを除外。9.1〜11.7秒で文IDが異なる男女ラベル各10本をファイル順に選び、女性ラベルから交互に並べた。英語477語と日本語757文字。表記揺れも誤りに含む。日本語と英語の率は単位が違う。
 - 楽曲は配布ZIPの test フォルダーをファイル名順に調べ、歌声の実効振幅が全体の20%以上ある先頭20曲を選んだ。[MUSDB18 のトラック構成](https://sigsep.github.io/datasets/musdb.html) に従い、ドラム・ベース・その他の和を伴奏、全体のミックスを歌入りとして使用。トラック間の漏れを完全には除けない。短い曲は繰り返して朗読の長さに合わせた。朗読の実効振幅を0.06、伴奏または歌入りの曲を0.03（約6 dB差）に設定。歌入りは音楽全体の大きさをそろえた条件で、伴奏の音量を固定して歌声だけを加えた条件とは異なる。
@@ -82,6 +82,8 @@ ES2004a と EN2002a の各2分から6分を使用。重なりのある語は前�
 ## 再測定
 
 リポジトリのルートで実行する。Node.js、ffmpeg、uv とモデルが必要。データは AMI Consortium の [AMI](https://groups.inf.ed.ac.uk/ami/download/)、Conneau ほかの [FLEURS](https://arxiv.org/abs/2205.12446)、Stöter・Liutkus・Ito の [SiSEC18-MUS 7s Excerpts](https://doi.org/10.5281/zenodo.3270814) を使用。配布元の表示は [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 。この資料には集計値のみを収録。
+
+測定に使ったスクリプトは 0.5.5 で削除しました。次の手順は [v0.5.4](https://github.com/hjosugi/yt-lang-learn/tree/v0.5.4) を取り出して実行します。
 
 ```sh
 dir=$(mktemp -d)

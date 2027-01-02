@@ -50,9 +50,10 @@ from .archive import Archive
 from .asr import PCM_BYTES_PER_SECOND, SAMPLE_BYTES
 from .db import Store, now
 from .engine import Engine
+from .errors import RESTRICTIONS, RETRY_NOTE, tab_notice, tab_part, user_message
 from .export import TEXT_FORMATS, default_folder, make_video, safe_name, save_subtitles
 from .launch import extension_path
-from .youtube import VIDEO_ID, YouTubeError
+from .youtube import VIDEO_ID, YouTubeError, tab_restriction
 from .youtube import warm as warm_youtube
 
 HOST, PORT = "127.0.0.1", 4820
@@ -66,6 +67,7 @@ PAGES = {
     "/theme.css": ("theme.css", "text/css; charset=utf-8"),
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/connection.js": ("connection.js", "text/javascript; charset=utf-8"),
+    "/errors.js": ("errors.js", "text/javascript; charset=utf-8"),
     "/recognition.js": ("recognition.js", "text/javascript; charset=utf-8"),
     "/voices.js": ("voices.js", "text/javascript; charset=utf-8"),
     "/timing.js": ("timing.js", "text/javascript; charset=utf-8"),
@@ -90,6 +92,7 @@ SHARED = {
     "theme.css",
     "theme.js",
     "connection.js",
+    "errors.js",
     "timing.js",
     "voices.js",
     "recognition.js",
@@ -102,7 +105,7 @@ CSP = (
 
 
 class BadRequest(ValueError):
-    pass
+    user_facing = True
 
 
 class App:
@@ -160,7 +163,7 @@ class App:
                         if job["state"] in ("cancelling", "cancelled"):
                             job.update(state="cancelled", message="")
                         else:
-                            job.update(state="failed", message=str(error))
+                            job.update(state="failed", message=user_message(error, "動画の保存"))
 
         threading.Thread(target=work, daemon=True).start()
         return job.copy()
@@ -245,11 +248,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(result)
             self._fail(HTTPStatus.NOT_FOUND, "そのような操作はありません")
         except (BadRequest, YouTubeError, AIError, ValueError) as error:
-            self._fail(HTTPStatus.BAD_REQUEST, str(error))
+            self._fail(HTTPStatus.BAD_REQUEST, user_message(error, "操作"))
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
         except Exception as error:
-            self._fail(HTTPStatus.INTERNAL_SERVER_ERROR, f"予期しないエラー: {error}")
+            self._fail(HTTPStatus.INTERNAL_SERVER_ERROR, user_message(error, "操作"))
 
     def _refuse(self) -> None:
         self._fail(HTTPStatus.FORBIDDEN, "forbidden")
@@ -352,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
     def add_video(self) -> dict:
         raw = str(self._body().get("url") or "")
         if not VIDEO_ID.fullmatch(raw) and not history.takeout_id(raw):
-            raise BadRequest("YouTube の動画 URL か動画 ID を指定してください")
+            raise BadRequest("YouTube の動画の URL を貼ってください")
         video = raw if VIDEO_ID.fullmatch(raw) else history.takeout_id(raw)
         self.store.touch_video(video)
         self.store.save_video(video)
@@ -482,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
             "caption_job": self.app.archive.describe(
                 self.store.row("SELECT state,message FROM archive_jobs WHERE video_id=?", video), found
             ),
+            "trouble": self.engine.reason(found),
+            "blocked": bool(tab_restriction(found)) or self.engine.is_final(video),
             "has_captions": bool(self.store.row("SELECT 1 FROM units WHERE video_id=? LIMIT 1", video)),
             "visits": self.store.row("SELECT COUNT(*) AS n FROM watches WHERE video_id=?", video)["n"],
             "sessions": self.store.rows(
@@ -535,6 +540,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
             },
             "status": self.engine.status.get(video, {}),
+            "problem": (problem := self.engine.problem(video)),
+            "problem_tab": tab_part(problem),
+            "problem_retry": RETRY_NOTE in problem,
+            "problem_final": bool(problem) and self.engine.is_final(video),
             "media": bool(self.store.media(video)),
         }
         if self.query.get("rev") != str(found["rev"]):
@@ -596,6 +605,11 @@ class Handler(BaseHTTPRequestHandler):
     def complete(self, video: str) -> dict:
         self._body()
         self.store.touch_video(video)
+        found = self._video(video)
+        if reason := self.engine.restricted(found):
+            raise BadRequest(tab_notice(reason))
+        if not found["source"] and (why := self.engine.reason(found)):
+            raise BadRequest(why)  # it would start, then vanish without a word
         self.store.save_video(video)
         self.engine.want_all(video)
         return {"ok": True}
@@ -646,6 +660,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def export(self, video: str) -> dict:
         body, found = self._body(), self._video(video)
+        if reason := self.engine.restricted(found):
+            raise BadRequest(f"{RESTRICTIONS[reason][1]}なので、このアプリでは保存できません。")
         settings = self.store.settings()
         if (
             ("folder" in body and body["folder"] != str(default_folder(settings["video_dir"])))
@@ -725,6 +741,13 @@ class Handler(BaseHTTPRequestHandler):
             missed=self.query.get("missed") == "1",
             order=self.query.get("order", "recent"),
         )
+        for item in items:
+            if item["units"] or not item["job"]:
+                continue
+            if self.engine.restricted(self.store.video(item["id"])):
+                item["job"] = "tab"
+            elif self.engine.is_final(item["id"]):
+                item["job"] = "final"
         return {
             "items": items,
             "total": items[0]["matches"] if items else 0,
@@ -836,7 +859,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             git = notes.state(self.store)
         except ValueError as error:
-            git = {"ready": False, "error": str(error)}
+            git = {"ready": False, "error": user_message(error, "Git の確認")}
         if self.app.notes.error:
             git["error"] = self.app.notes.error
         return {

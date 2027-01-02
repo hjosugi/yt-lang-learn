@@ -47,7 +47,7 @@ def test_members_only_metadata_stops_archive_retries_but_accepts_playing_tab_aud
     app.enqueue(V)
     assert app.step() and not app.step()
     job = app.active()[0]
-    assert calls == [V] and job["tab_only"] and "タブの音声認識" in job["message"]
+    assert calls == [V] and job["tab_only"] and "yt-lang-learn アイコン" in job["message"]
     assert engine.next_slot(s.video(V), Viewing(), s.settings()) is None
     assert not engine._listen_ahead()
     monkeypatch.setattr(engine.listener, "words", lambda *a, **k: ([Word(0, 700, "Hello.")], "en", 0.99))

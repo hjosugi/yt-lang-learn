@@ -14,6 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from . import allowance, cli_stream, models
+from .errors import log
 from .text import UNSPACED, Unit, base_lang, join_text
 
 ORDER = ("claude", "codex")  # Hermes can be connected to a metered provider. Require opt-in.
@@ -47,7 +48,7 @@ NAMES = {
 
 
 class AIError(RuntimeError):
-    pass
+    user_facing = True
 
 
 def lang_name(code: str) -> str:
@@ -68,7 +69,7 @@ def command(
 ) -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input."""
     if provider not in models.OPTIONS:
-        raise AIError(f"unknown provider: {provider}")
+        raise AIError("翻訳方法の設定が正しくありません。設定の「翻訳」で選び直してください。")
     model, effort = models.selection(provider, level, settings)
     model_args = ["--model", model] if model else []
     if provider == "muse":
@@ -141,7 +142,7 @@ def command(
             *model_args,
             *(("--reasoning", effort) if effort else ()),
         ], None
-    raise AIError(f"unknown provider: {provider}")
+    raise AIError("翻訳方法の設定が正しくありません。設定の「翻訳」で選び直してください。")
 
 
 def failure_hint(provider: str, detail: str) -> str:
@@ -211,9 +212,12 @@ def run_cli(
                     env=allowance.environment(),
                 )
         except subprocess.TimeoutExpired as error:
-            raise AIError(f"{provider} が {timeout} 秒以内に答えませんでした") from error
+            raise AIError(
+                f"{provider} が {timeout} 秒以内に答えませんでした。時間をおいて試してください。"
+            ) from error
         except OSError as error:
-            raise AIError(f"{provider} を起動できません: {error}") from error
+            log(f"{provider} の起動", error)
+            raise AIError(f"{provider} を起動できません。端末で起動できるか確認してください。") from error
         answer = done.stdout
         if provider == "codex":
             try:
@@ -223,6 +227,7 @@ def run_cli(
                 pass
     if done.returncode != 0:
         detail = (done.stderr + "\n" + done.stdout)[-8000:]
+        log(f"{provider} の実行", RuntimeError(detail[-2000:]))
         raise AIError(f"{provider}　{failure_hint(provider, detail)}")
     return answer
 
@@ -231,13 +236,13 @@ def read_json(answer: str) -> dict:
     """The JSON object in an answer, even when it is wrapped in a code fence or a sentence."""
     begin = answer.find("{")
     if begin < 0:
-        raise AIError("AI の答えに JSON がありません")
+        raise AIError("AI の返事を翻訳として読み取れませんでした。")
     try:
         value, _ = json.JSONDecoder().raw_decode(answer[begin:])
     except (ValueError, RecursionError) as error:
-        raise AIError("AI の答えが途中で切れているか、JSON として読めません") from error
+        raise AIError("AI の返事が途中で切れていて、読み取れませんでした。") from error
     if not isinstance(value, dict):
-        raise AIError("AI の答えの形が違います")
+        raise AIError("AI の返事を翻訳として読み取れませんでした。")
     return value
 
 

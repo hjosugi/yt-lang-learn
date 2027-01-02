@@ -79,7 +79,7 @@ def test_a_batch_that_fails_twice_is_left_alone(store, engine):
     for _ in range(2):
         engine.translate(video, store.units(VIDEO), "claude")
     assert engine.next_batch(video, Viewing(), store.settings(), 60) is None
-    assert "JSON" in engine.status[VIDEO]["ai"]
+    assert "読み取れません" in engine.status[VIDEO]["ai"]
 
 
 def test_video_in_your_language_is_translated_into_the_one_you_learn(store, engine):

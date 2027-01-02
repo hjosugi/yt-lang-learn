@@ -71,7 +71,7 @@ function rename(button, speaker) {
       names = answer.speakers
       render()
     } catch (error) {
-      say(error.message, true)
+      say(ytllErrorText(error), true)
     }
   })
   button.replaceWith(row)
@@ -153,7 +153,7 @@ function buildRow(group) {
       chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
       if (phrase.video_id !== videoId) return
-      const failure = make("p", "note save-error", "保存できませんでした。" + error.message)
+      const failure = make("p", "note save-error", "保存できませんでした。" + ytllErrorText(error))
       failure.setAttribute("role", "alert")
       row.append(failure)
       pauseTracking()
@@ -340,7 +340,8 @@ function clearResults() {
 
 function showTools(open) {
   const button = $("toggle-tools")
-  button.hidden = !videoId || $("lines").hidden
+  // Without a single line there is nothing to search, follow or practise.
+  button.hidden = !videoId || $("lines").hidden || !cues.length
   button.setAttribute("aria-expanded", String(open))
   button.textContent = open ? "閉じる" : "検索・表示"
   $("tools").hidden = button.hidden || !open
@@ -405,7 +406,7 @@ async function search(offset) {
   } catch (error) {
     if (generation !== requestId) return
     retryOffset = offset
-    say("字幕を検索できませんでした。" + error.message + "。Enter で再試行できます。", true)
+    say("字幕を検索できませんでした。" + ytllErrorText(error) + " Enter で再試行できます。", true)
     $("query").focus()
   }
 }
@@ -457,18 +458,24 @@ async function refresh() {
     names = state.status.speakers ?? {}
     cues = state.cues
     captionKey = state.captionKey
+    showTools($("toggle-tools").getAttribute("aria-expanded") === "true")
     render()
   } else follow(ms)
-  if (state.offline) return say("字幕の更新を待っています。サーバーに接続できません。", true)
+  document.documentElement.classList.toggle("offline", Boolean(state.offline))
+  if (state.offline) return say("このPCの字幕サーバーに接続できません。このPCを再起動すると自動で起動します。", true)
   const { capture, ...status } = state.status.messages ?? {}
   const messages = Object.values(status)
+  const problem = state.status.problem
+  if (problem) messages.sort((a, b) => (b === problem) - (a === problem))
   if (capture && !state.count) messages.push(capture)
   if (!state.count && !state.recording && state.live) {
     messages.push("ライブ字幕を作るには拡張メニューの「タブの音声認識」で認識先を確認して開始してください。")
   } else if (!state.count && !messages.length) {
-    messages.push(state.recording ? "再生中の話し声を待っています。" : "拡張メニューでタブの音声を取り込めます。")
+    messages.push(state.recording
+      ? "再生中の話し声を待っています。"
+      : "この動画の字幕はまだありません。拡張メニューでタブの音声を取り込めます。")
   }
-  say(messages.join("　"))
+  say(messages.join("\n"), Boolean(problem) && !state.count)
 }
 
 $("query").addEventListener("input", (event) => {
@@ -546,15 +553,17 @@ async function showPhrases(offset = 0, refreshOnly = false) {
     $("phrase-count").textContent = offset + 1 + "–" + (offset + page.items.length) + " / " + page.count
     list.replaceChildren(...page.items.map(phraseRow))
     if (!refreshOnly) scrollTo(0, 0)
+    // No subtitles, no bookmark button to point at.
+    const how = cues.length ? "字幕の横のしおりを押すと保存できます。" : ""
     $("phrase-note").textContent = page.items.length
       ? ""
       : all
-        ? "フレーズはまだありません。字幕の横のしおりを押すと保存できます。"
-        : "この動画のフレーズはまだありません。字幕の横のしおりを押すと保存できます。"
+        ? "フレーズはまだありません。" + how
+        : "この動画のフレーズはまだありません。" + how
   } catch (error) {
     if (request === phraseRequest) {
       $("phrase-note").textContent = ""
-      say("フレーズを読み込めませんでした。" + error.message + "。「フレーズ」をもう一度押すと再試行できます。", true)
+      say("フレーズを読み込めませんでした。" + ytllErrorText(error) + " 「フレーズ」をもう一度押すと再試行できます。", true)
     }
   }
 }
@@ -662,7 +671,7 @@ for (const tab of tabs) {
     try {
       await refresh()
     } catch (error) {
-      say(error.message, true)
+      say(ytllErrorText(error), true)
     } finally {
       busy = false
     }

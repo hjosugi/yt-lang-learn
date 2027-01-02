@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .db import Store, now
+from .errors import log, user_message
 from .youtube import VIDEO_ID
 
 PHRASES = ("text", "translation", "note", "context", "lang", "video", "start", "end", "learning", "added")
@@ -30,7 +31,7 @@ MARK = "git_synced"  # settings row: the commit whose phrases are already in the
 
 
 class NotesError(ValueError):
-    pass
+    user_facing = True
 
 
 def git(folder: Path, *args: str, check: bool = True, timeout: int = 60) -> str:
@@ -49,16 +50,21 @@ def git(folder: Path, *args: str, check: bool = True, timeout: int = 60) -> str:
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired as error:
-        raise NotesError(f"git {args[0]} が {timeout} 秒以内に終わりませんでした") from error
+        log(f"git {args[0]}", error)
+        raise NotesError(
+            "Git の処理に時間がかかりすぎたため中止しました。もう一度試してください。"
+        ) from error
     except OSError as error:
-        raise NotesError(f"git を起動できません: {error}") from error
+        log("git の起動", error)
+        raise NotesError("git を起動できません。このPCに Git をインストールしてください。") from error
     if check and done.returncode:
         detail = (done.stderr or done.stdout).strip()
         if "Author identity unknown" in detail:
             raise NotesError("Git のユーザー名とメールアドレスを設定してから、もう一度試してください。")
         if args[0] in ("fetch", "push", "remote"):
             raise NotesError(f"git {args[0]} に失敗しました。リポジトリの URL と接続権限を確認してください。")
-        raise NotesError(f"git {args[0]}: {detail[-300:]}")
+        log(f"git {args[0]}", RuntimeError(detail[-2000:]))
+        raise NotesError("Git への記録に失敗しました。保存先の Git リポジトリを確認してください。")
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
@@ -284,7 +290,7 @@ def _catch_up(folder: Path, there: str) -> None:
     except NotesError as error:
         git(folder, "rebase", "--abort", check=False)
         raise NotesError(
-            f"リモートの変更と合わせられませんでした。{folder} で git pull を実行してください ({error})"
+            f"リモートの変更と合わせられませんでした。{folder} で git pull を実行してください。"
         ) from error
 
 
@@ -613,7 +619,7 @@ class Recorder:
                     sync(self.store, automatic=True)
                     self.error = ""
                 except Exception as error:
-                    self.error = str(error)
+                    self.error = user_message(error, "Git への記録")
                     print(f"{time.strftime('%F %T')} ytll notes: {error}", flush=True)
 
     def close(self) -> None:

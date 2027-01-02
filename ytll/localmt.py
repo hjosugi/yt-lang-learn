@@ -13,6 +13,7 @@ from urllib.request import urlopen
 from . import spoken
 from .ai import AIError
 from .db import data_dir
+from .errors import log
 from .text import Unit, base_lang
 
 # FuguMT by staka, CT2 conversion by jkawamoto. Weights are downloaded separately.
@@ -225,6 +226,5 @@ class Japanese:
         except AIError:
             raise
         except Exception as error:
-            raise AIError(
-                f"端末内の英日翻訳が使えません。ytll model で再試行してください ({type(error).__name__})"
-            ) from error
+            log("端末内の英日翻訳", error, trace=True)
+            raise AIError("端末内の英日翻訳が使えません。端末で ytll model を実行してください。") from error

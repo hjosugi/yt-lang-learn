@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from .db import Store
+from .errors import log
 
 SKILLS = Path(__file__).resolve().parent.parent / ".agents" / "skills"
 TARGET = re.compile(r"""[a-z][a-z_-]{1,20}(?::[^\s:'"\\]{1,60}){0,2}""")
@@ -75,9 +76,12 @@ def send(rows: list[dict], to: str, host: str = "") -> int:
         raise ValueError("Hermes が60秒以内に答えませんでした") from error
     if done.returncode:
         detail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        log("Hermes への送信", RuntimeError(detail))
         if host and done.returncode == 255:  # ssh itself failed
-            raise ValueError(f"{host} に SSH でつなげませんでした: {detail}")
-        raise ValueError(f"Hermes から送れませんでした: {detail}")
+            raise ValueError(f"{host} に SSH でつなげませんでした。ssh {host} でつながるか確認してください。")
+        if re.search(r"unknown platform|no such platform|not configured", detail, re.I):
+            raise ValueError("Hermes の送り先を確認してください。設定の「Hermes」で変えられます。")
+        raise ValueError("Hermes から送れませんでした。端末で hermes を起動できるか確認してください。")
     return len(rows)
 
 
@@ -101,7 +105,8 @@ def setup(say=print) -> None:
         timeout=90,
     )
     if done.returncode or not _registered(program):
-        raise ValueError(f"Hermes に登録できませんでした: {(done.stderr or done.stdout).strip()[-300:]}")
+        log("Hermes への登録", RuntimeError((done.stderr or done.stdout).strip()[-2000:]))
+        raise ValueError("Hermes に登録できませんでした。端末で hermes を起動できるか確認してください。")
     say("MCP　ytll を登録しました")
 
 

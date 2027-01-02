@@ -154,7 +154,7 @@ chrome.runtime.onMessage.addListener((message: RecorderMessage, sender, reply) =
     const now = Date.now()
     let problem = sendFailed
     let status = "再生を待っています"
-    if (sendFailed) status = "音声を送れません。端末のサーバーを確認してください。"
+    if (sendFailed) status = "音声を送れません。このPCの字幕サーバーが動いているか確認してください。"
     else if (player?.playing && now - player.wall <= 5000) {
       if (!listeningSince) status = "タブの音声を準備中です"
       else if (now - Math.max(listeningSince, lastHeard) > 5000) {

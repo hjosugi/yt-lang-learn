@@ -32,8 +32,11 @@
     <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">接続を再確認</button>
     <details>
       <summary>サーバーの起動方法</summary>
-      <p>このPCの端末で <code>systemctl --user start ytll.service</code> を実行します。</p>
-      <p>常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
+      <p>このPCを再起動すると、字幕サーバーも自動で起動します。起動すると、この表示は自動で消えます。</p>
+      <details>
+        <summary>再起動しても直らないとき</summary>
+        <p>端末で <code>systemctl --user restart ytll.service</code> を実行します。常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
+      </details>
     </details>
   </div>
 </header>
@@ -44,6 +47,7 @@
 </div>
 <noscript>このページには JavaScript が必要です。</noscript>
 <script src="bootstrap.bundle.min.js" defer></script>
+<script src="errors.js"></script>
 <script src="timing.js"></script>
 <script src="recognition.js"></script>
 <script src="voices.js"></script>

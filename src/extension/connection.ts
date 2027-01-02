@@ -32,6 +32,8 @@ function ytllWatchServer<T extends LocalServer>(
       label.dataset.state = connected ? "up" : "down"
       label.textContent = connected ? "サーバー稼働中" : "サーバー未接続"
       help.hidden = connected
+      // With the server down, how to start it is the only thing worth reading.
+      if (!connected) help.querySelector("details")!.open = true
     }
     label.title = connected && result ? "このPCの ytll " + result.version : "このPCの ytll から応答がありません"
     pending = retry.disabled = false
@@ -42,7 +44,9 @@ function ytllWatchServer<T extends LocalServer>(
   retry.onclick = async () => {
     if (pending) return
     await check()
-    if (!help.hidden) help.querySelector("details")!.open = true
+    if (help.hidden) return
+    help.querySelector("details")!.open = true
+    retry.textContent = "まだ接続できません"
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer)

@@ -44,3 +44,5 @@ nav { padding: var(--space-3); border-top: 1px solid var(--line); }
   .field { column-gap: var(--space-1); }
 }
 @media (max-height: 34rem) { header { position: static; } }
+/* With the server down these only open the browser's own error page. */
+body:has(#server-state:not([data-state="up"])) :is(#history, #review, #phrases, #practice, #read) { display: none; }

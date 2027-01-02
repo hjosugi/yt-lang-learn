@@ -63,6 +63,8 @@
 
 導入済みの端末内モデルと模擬CLIで確認する。配信の原文、実際の応答や認証情報はリポジトリに含めない。
 
+測定に使ったスクリプトは 0.5.5 で削除しました。次の手順は [v0.5.4](https://github.com/hjosugi/yt-lang-learn/tree/v0.5.4) を取り出して実行します。
+
 ```sh
 .venv/bin/python scripts/check_translation.py
 .venv/bin/python -m pytest -q tests/test_translation_context.py

@@ -203,7 +203,7 @@ async function decode(id, start, end, signal) {
     const detail = await result.json().catch(() => null)
     const message = typeof detail?.error === "string" && detail.error.trim()
     throw new Error(
-      message || `音声の取得に失敗しました（HTTP ${result.status}）。再生を押して再試行してください。`,
+      message || "音声を読み込めませんでした。再生を押して、もう一度試してください。",
     )
   }
   const buffer = await result.arrayBuffer()
@@ -512,7 +512,7 @@ export function transport(
       else if ((rewind || audio.ended) && audio.currentTime !== 0) audio.currentTime = 0
       await audio.play()
     } catch (error) {
-      if (!destroyed && error.name !== "AbortError") say(error.message, true)
+      if (!destroyed && error.name !== "AbortError") say(ytllErrorText(error), true)
     } finally {
       go.disabled = false
     }
@@ -606,7 +606,7 @@ export function transport(
       queueMicrotask(() => {
         if (container.isConnected)
           prepare().catch((e) => {
-            if (!destroyed && container.isConnected && e.name !== "AbortError") say(e.message, true)
+            if (!destroyed && container.isConnected && e.name !== "AbortError") say(ytllErrorText(e), true)
           })
       })
   } else {

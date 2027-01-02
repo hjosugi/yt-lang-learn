@@ -46,8 +46,10 @@ let state: PlayingTab | null = null
 let sample: Subtitle[] = []
 let sampleId: string | undefined
 
+let shownProblem = ""
+
 function report(error: unknown) {
-  say(error instanceof Error ? error.message : String(error), true)
+  say(ytllErrorText(error), true)
 }
 
 function say(text: string, alert = false) {
@@ -247,6 +249,10 @@ async function refresh() {
   }
   if ($("status").textContent === reloadHint) say("")
   $("title").textContent = state.title
+  // Why there is nothing to read, next to the buttons that would need it.
+  const problem = state.cues?.length ? "" : state.status?.problem ?? ""
+  if (problem !== shownProblem && (problem || $("status").textContent === shownProblem)) say(problem)
+  shownProblem = problem
   if (state.cues?.length) {
     const groups = ytllGroup(state.cues, settings.length)
     const now = Math.max(0, ytllIndexAt(groups, state.ms))
@@ -354,7 +360,7 @@ async function showShortcuts() {
       }
     } catch (error) {
       server = null
-      connectionError = error instanceof Error ? error.message : String(error)
+      connectionError = ytllErrorText(error)
       say(connectionError, true)
     } finally {
       checking = false

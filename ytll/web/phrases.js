@@ -291,7 +291,7 @@ export async function showPhrases() {
   }
   function find() {
     load().catch((e) => {
-      if (!signal.aborted) say(e.message, true)
+      if (!signal.aborted) say(ytllErrorText(e), true)
     })
   }
   search.oninput = (e) => {
@@ -307,7 +307,7 @@ export async function showPhrases() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || current || document.querySelector(".modal.show")) return
     load(offset).catch((error) => {
-      if (!signal.aborted) say(error.message, true)
+      if (!signal.aborted) say(ytllErrorText(error), true)
     })
   }, { signal })
   signal.addEventListener(

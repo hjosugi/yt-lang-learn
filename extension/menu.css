@@ -20,13 +20,17 @@ header, #audio { padding-bottom: var(--space-2); border-bottom: 1px solid var(--
 #recording.active::before { content: ""; display: inline-block; border-radius: 50%; background: currentColor;
   width: .75em; height: .75em; margin-right: var(--space-2); }
 #result.error { color: var(--red-text); }
+#retry { align-self: flex-start; }
+/* The button that answers the reason sits right under it. */
+#result:not([hidden]) ~ #audio { border-top: 0; padding-top: 0; }
+main:has(#server-state[data-state="down"]) #audio:not(:has(#recording.active)) { display: none; }
 legend { float: none; margin-bottom: var(--space-2); }
 .places { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .places button { flex: 1 0 auto; }
 .places [aria-pressed=true] { border-color: var(--red-text); background: var(--tint); }
 .places [aria-pressed=true]::before { content: "✓ "; }
 nav { border-top: 1px solid var(--line); padding-top: var(--space-2); }
-main:has(#server-state:not([data-state="up"])) :is(nav a, #translation) { display:none }
+main:has(#server-state:not([data-state="up"])) :is(nav a, #translation, #audio-settings a) { display:none }
 nav button { padding: 0; background: none; border: 0; text-decoration: underline; text-underline-offset: .2em; }
 nav :is(button,a):hover { color: var(--red-text); }
 @media (width < 26rem) {

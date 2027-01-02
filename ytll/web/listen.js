@@ -256,7 +256,7 @@ function openMuse(data, video) {
                   ),
                 )
             } catch (error) {
-              usage.textContent = error.message
+              usage.textContent = ytllErrorText(error)
             }
           },
           false,
@@ -594,8 +594,9 @@ export async function practice(id, mode = "practice", at = null) {
   main.replaceChildren(area)
   if (mode !== "visits" && !data.has_captions && !cards.some((card) => card.text)) {
     const { state, message } = data.caption_job ?? {}
-    if (data.caption_job?.tab_only) {
-      place.append(el("p", {}, message), link(watch(id, from), "YouTube で開く ↗"))
+    if (data.caption_job?.tab_only || data.blocked) {
+      const why = data.caption_job?.tab_only ? message : data.trouble
+      place.append(el("p", {}, why), link(watch(id, from), "YouTube で開く ↗"))
       return
     }
     const active = state === "waiting" || state === "running"
@@ -603,8 +604,11 @@ export async function practice(id, mode = "practice", at = null) {
       failed: "字幕を取得できませんでした。", cancelled: "字幕の取得をキャンセルしました。",
       waiting: "字幕の取得待ちです。", running: "字幕を取得しています。",
     }[state] || "この動画にはまだ字幕がありません。"
-    const detail = message && !/^字幕の取得に失敗しました。?$/.test(message) && !label.startsWith(message)
-    place.append(el("p", {}, label, detail ? "　" + message : ""))
+    const why = message || data.trouble || ""
+    const detail = why && !label.startsWith(why)
+    // A reason says it all: not "waiting" and "cannot" in one line, nor "failed" twice.
+    const alone = detail && !["running", "cancelled"].includes(state)
+    place.append(el("p", {}, alone ? why : label + (detail ? "　" + why : "")))
     if (data.previous_captions) {
       place.append(action("言語を自動に戻して以前の字幕を読む", async () => {
         await api("/api/videos/" + id + "/recognition", {fixed_lang: ""})
@@ -713,10 +717,10 @@ async function waitForCaptions(id, mode, at, place) {
       if (!place.isConnected) return
       if (data.has_captions || !["waiting", "running"].includes(data.caption_job?.state))
         return practice(id, mode, at)
-      const text = data.caption_job.state === "running" ? "字幕を取得しています。" : "字幕の取得待ちです。"
-      place.querySelector("p").textContent = text + "　" + data.caption_job.message
+      place.querySelector("p").textContent = data.caption_job.message ||
+        (data.caption_job.state === "running" ? "字幕を取得しています。" : "字幕の取得待ちです。")
     } catch (error) {
-      if (place.isConnected) say(error.message, true)
+      if (place.isConnected) say(ytllErrorText(error), true)
       return
     }
   }

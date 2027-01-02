@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from .db import Store, now
+from .errors import user_message
 
 DESTINATION = "gdrive:yt-lang-learn/videos"
 DAY = 86400
@@ -174,7 +175,7 @@ class Worker:
                     except (ValueError, OSError) as error:
                         self.store.run(
                             "UPDATE drive_videos SET error=?,retry_at=? WHERE id=?",
-                            str(error),
+                            user_message(error, "Google Drive への保存"),
                             now() + 900,
                             row["id"],
                         )

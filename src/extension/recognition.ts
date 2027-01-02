@@ -67,7 +67,7 @@ const YtllRecognition = (() => {
     try {
       video = await api(path)
     } catch (error) {
-      note.textContent = error instanceof Error ? error.message : String(error)
+      note.textContent = ytllErrorText(error)
       apply.textContent = "もう一度読み込む"
       apply.onclick = () => edit(box, id, api, saved)
       area.append(apply)
@@ -134,7 +134,7 @@ const YtllRecognition = (() => {
         note.textContent = result + note.textContent
         saved(video, result)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = ytllErrorText(error)
         note.textContent = message.includes("自動で再確認")
           ? "接続できません。復旧後に「この動画に適用」をもう一度押してください。"
           : message + " 保存を確認できませんでした。もう一度「この動画に適用」を押してください。"

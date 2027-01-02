@@ -13,13 +13,22 @@ from . import localmt, quality, speakers, speech, speech_usage, subtitle_context
 from .ai import AI, AIError
 from .asr import FAST, MARGIN_MS, SLOT_MS, Listener, cached_loop, choose_model, from_s16, read_pcm
 from .db import Store, data_dir, now
+from .errors import IF_PLAYS, NO_CAPTIONS, RETRY_NOTE, TAB_AUDIO, URGENT, tab_notice, user_message
 from .live_audio import LiveQueue, Packet
 from .text import SENTENCE_END, Unit, Word, base_lang, join_text, overlay, sentences, target_for, to_units
 from .video_usage import Meter
-from .youtube import TAB_AUDIO, Look, YouTubeError, cached_audio, download_audio, membership_required
+from .youtube import (
+    Look,
+    YouTubeError,
+    cached_audio,
+    download_audio,
+    restriction,
+    tab_restriction,
+)
 
 WATCHING = 90  # seconds after the last report that a video still counts as being watched
 RECHECK = 12 * 3600  # look again for subtitles of a video that had none
+RETRY_AFTER = 5 * 60  # try again after a failure that may pass, while the video is being watched
 BEHIND_MS = 45_000  # what was just said is still worth translating: people jump back a little
 MAX_TRIES = 2
 FIRST_LINES = 6  # translated on their own when there is nothing yet for what is being said
@@ -43,6 +52,10 @@ class Viewing:
     visible: int = 1
 
 
+def again_at() -> str:
+    return time.strftime("%H:%M", time.localtime(time.time() + RETRY_AFTER)) + " " + RETRY_NOTE
+
+
 class Engine:
     def __init__(
         self, store: Store, ai: AI | None = None, listener: Listener | None = None, look=Look
@@ -63,6 +76,13 @@ class Engine:
         self.status: dict[str, dict[str, str]] = {}
         self._fetching: set[str] = set()
         self._tries: dict[tuple, int] = {}
+        self._gave_up: dict[tuple, float] = {}
+        self._problems: dict[str, set[str]] = {}
+        self._reasons: dict[str, str] = {}  # why the last look at YouTube failed
+        # Videos whose sound YouTube would not give, and what it said. Asking again for every
+        # next stretch of the video only makes YouTube refuse longer.
+        self._refused: dict[str, tuple[float, YouTubeError]] = {}
+        self._final: set[str] = set()  # and for which videos waiting will not change that
         self._first_pending: dict[str, float] = {}
         self._live_sent: dict[str, float] = {}
         self._scenes: dict[str, subtitle_context.Scene] = {}
@@ -123,6 +143,12 @@ class Engine:
         video = self.store.video(video_id)
         if self.needs_fetch(video):
             self.fetch(video_id)
+        elif not video["source"] and self._tab_only(video):
+            # The notice lives in memory: say it again after the server restarts.
+            if not self.status.get(video_id, {}).get("capture"):
+                self._say(video_id, "subs", tab_notice(tab_restriction(video)), problem=True)
+        elif not video["source"] and video["tracks"] and not self.status.get(video_id):
+            self._no_captions(video_id)
         self.wake()
 
     @staticmethod
@@ -133,9 +159,24 @@ class Engine:
             return age >= 180
         if not video["checked_at"]:
             return True
+        if not video["source"] and not video["tracks"]:
+            return age >= RETRY_AFTER  # YouTube has never answered for this video
         return age >= RECHECK and (not video["source"] or video["source"].startswith(("asr", "live")))
 
+    def _no_captions(self, video_id: str) -> None:
+        """With automatic listening off nothing else will happen, so say what can be done."""
+        video = self.store.video(video_id)
+        if video and not video["source"] and self.store.settings()["asr"] == "off":
+            self._say(video_id, "subs", NO_CAPTIONS + TAB_AUDIO, problem=True)
+
+    def _sound_rests(self, video_id: str) -> bool:
+        refused = self._refused.get(video_id)
+        return bool(
+            refused and time.monotonic() - refused[0] < RETRY_AFTER and not self.store.media(video_id)
+        )
+
     def want_all(self, video_id: str) -> None:
+        self._refused.pop(video_id, None)  # asked for by the viewer
         self.store.touch_video(video_id)
         with self._lock:
             view = self.views.setdefault(video_id, Viewing())
@@ -186,6 +227,7 @@ class Engine:
         self.wake()
 
     def retry(self, video_id):
+        self._refused.pop(video_id, None)
         with self._lock:
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
             self._model_retry = 0
@@ -242,6 +284,7 @@ class Engine:
     def refresh(self, video_id: str) -> None:
         """Replace subtitles only after a new track has been retrieved."""
         self.status.pop(video_id, None)
+        self._refused.pop(video_id, None)
         with self._lock:
             self._tries = {k: v for k, v in self._tries.items() if k[0] != video_id}
         self.fetch(video_id)
@@ -304,8 +347,13 @@ class Engine:
         with self._wake:
             self._wake.wait(1.0)
 
-    def _say(self, video_id: str, topic: str, message: str) -> None:
-        """What the viewer should know now. Subtitles that simply work need no words: pass ""."""
+    def _say(self, video_id: str, topic: str, message: str, problem: bool = False) -> None:
+        """What the viewer should know now. Subtitles that simply work need no words: pass "".
+
+        A `problem` stays on the screen until it is closed; progress comes and goes.
+        """
+        problems = self._problems.setdefault(video_id, set())
+        problems.add(topic) if problem else problems.discard(topic)
         current = self.status.setdefault(video_id, {})
         if current.get(topic, "") != message:
             if message:
@@ -313,6 +361,25 @@ class Engine:
             else:
                 current.pop(topic, None)
             self.store.bump(video_id)
+
+    def problem(self, video_id: str) -> str:
+        """The current trouble with this video, if any."""
+        current, problems = self.status.get(video_id, {}), self._problems.get(video_id, set())
+        order = ("subs", "asr", "backlog", "speech_api", "ai")
+        return next((current[t] for t in order if t in problems and current.get(t)), "")
+
+    def reason(self, video: dict) -> str:
+        """Why there are no subtitles, without what the player page says about trying again."""
+        if self._tab_only(video):
+            return tab_notice(tab_restriction(video))
+        return "" if video["source"] else self._reasons.get(video["id"], "")
+
+    def is_final(self, video_id: str) -> bool:
+        return video_id in self._final
+
+    def restricted(self, video: dict) -> str:
+        """Why only the viewer's own tab can give this video's sound, or ""."""
+        return tab_restriction(video) if self._tab_only(video) else ""
 
     def target(self, video: dict) -> str:
         """The second subtitle line: your language, or the one you learn if the video is in yours."""
@@ -379,10 +446,18 @@ class Engine:
             ):
                 spoken = None
             if not spoken or not spoken[1]:
-                if thorough or epoch != self._epoch.get(video_id, 0):
+                if epoch != self._epoch.get(video_id, 0):
                     return False
-                self._say(video_id, "subs", "")
-                return getattr(look, "quick", False) and not look.live.startswith(("is_", "post_"))
+                again = (
+                    not thorough
+                    and getattr(look, "quick", False)
+                    and not look.live.startswith(("is_", "post_"))
+                )
+                if not thorough:
+                    self._say(video_id, "subs", "")
+                if not again:
+                    self._no_captions(video_id)
+                return again
             source, units = spoken
             word_times = getattr(look, "last_words", [])
             begins = getattr(look, "last_turns", set())
@@ -411,21 +486,30 @@ class Engine:
                         self.store.run("DELETE FROM cues WHERE video_id=? AND target=?", video_id, target)
                         self.store.add_cues(video_id, target, cues, "youtube")
                 self._say(video_id, "subs", warning)
+                self._reasons.pop(video_id, None)
+                self._final.discard(video_id)
                 self._say(video_id, "asr", "")
             self._clear_audio(video_id)
         except Exception as error:
-            if membership_required(error):
-                self._require_tab(video_id, epoch)
+            if reason := restriction(error):
+                self._require_tab(video_id, epoch, reason)
                 return False
             if not thorough and epoch == self._epoch.get(video_id, 0) and self.store.video(video_id):
                 self.store.set_video(video_id, checked_at=now())
-                self._say(
-                    video_id,
-                    "subs",
-                    str(error)
-                    if isinstance(error, YouTubeError)
-                    else f"字幕の取得で予期しないエラー: {error}",
-                )
+                message = self._reasons[video_id] = user_message(error, "字幕の取得", then="")
+                video = self.store.video(video_id)
+                tab = getattr(error, "tab", True)
+                if getattr(error, "final", False):
+                    self._final.add(video_id)
+                    if tab:
+                        message += IF_PLAYS + TAB_AUDIO
+                else:
+                    self._final.discard(video_id)
+                    if not video["source"] and not video["tracks"]:  # see needs_fetch
+                        message += again_at()
+                    if tab:
+                        message += URGENT + TAB_AUDIO
+                self._say(video_id, "subs", message, problem=True)
         finally:
             if not thorough:
                 with self._lock:
@@ -433,18 +517,16 @@ class Engine:
             self.wake()
         return False
 
-    def _require_tab(self, video_id, epoch):
+    def _require_tab(self, video_id, epoch, reason):
         with self._lock:
             video = self.store.video(video_id)
             if video and epoch == self._epoch.get(video_id, 0):
-                self.store.set_video(
-                    video_id, checked_at=now(), tracks=video["tracks"] | {"members_only": True}
-                )
+                self.store.set_video(video_id, checked_at=now(), tracks=video["tracks"] | {reason: True})
                 self._say(video_id, "asr", "")
-                self._say(video_id, "subs", "メンバー限定です。" + TAB_AUDIO)
+                self._say(video_id, "subs", tab_notice(reason), problem=True)
 
     def _tab_only(self, video):
-        return video.get("tracks", {}).get("members_only") and not self.store.media(video["id"])
+        return tab_restriction(video) and not self.store.media(video["id"])
 
     # ---- listening -------------------------------------------------------------------
 
@@ -521,7 +603,8 @@ class Engine:
             except Exception as error:
                 with self._lock:
                     if packet.epoch == self._epoch.get(packet.video_id, 0):
-                        self._say(packet.video_id, "backlog", f"音声認識のエラー: {error}")
+                        message = user_message(error, "音声認識")
+                        self._say(packet.video_id, "backlog", message, problem=True)
 
     def _recognised_language(self, video, lang, sure, words):
         """Wait for a second agreeing speech segment when a short clip is inconclusive."""
@@ -570,7 +653,9 @@ class Engine:
                 with self._lock:
                     if active():
                         self._api_capture = None
-                        self._say(packet.video_id, "speech_api", f"{exc} このPCでの認識に切り替えました。")
+                        reason = user_message(exc, "OpenAI API の音声認識", then="")
+                        message = f"{reason} このPCでの認識に切り替えました。"
+                        self._say(packet.video_id, "speech_api", message, problem=True)
         if model == "auto":
             if base_lang(video["fixed_lang"] or video["lang"]) in ("en", "ja"):
                 result = self._recognize(video, samples, "sensevoice", packet.rate)
@@ -595,8 +680,8 @@ class Engine:
                 return
             settings = self.store.settings()
             video = self.store.touch_video(video_id)
-            if video["tracks"].get("members_only"):
-                self._say(video_id, "subs", "")
+            if video["tracks"].get(tab_restriction(video)) or self.problem(video_id):
+                self._say(video_id, "subs", "")  # the sound is arriving: why it was missing is over
             if video["source"] and not video["source"].startswith(("asr", "live")):
                 self._say(video_id, "capture", "取得済みの字幕を使っています。音声の取り込みは停止できます。")
                 return
@@ -672,12 +757,22 @@ class Engine:
             if source:
                 timing.save(self.store, video_id, added, source)
 
+    def _may_listen(self, key: tuple) -> bool:
+        """A part that failed rests for a while, then gets another chance."""
+        if self._tries.get(key, 0) < MAX_TRIES:
+            return True
+        if time.monotonic() - self._gave_up.get(key, time.monotonic()) < RETRY_AFTER:
+            return False
+        self._tries.pop(key, None)
+        self._gave_up.pop(key, None)
+        return True
+
     def _listen_ahead(self) -> bool:
         settings = self.store.settings()
         for video_id, view in self._watched(for_audio=True):
             video = self.store.video(video_id)
             slot = self.next_slot(video, view, settings) if video else None
-            if slot is None or self._tries.get((video_id, "asr", slot), 0) >= MAX_TRIES:
+            if slot is None or self._sound_rests(video_id) or not self._may_listen((video_id, "asr", slot)):
                 continue
             try:
                 heard = self.store.heard(video_id)
@@ -701,15 +796,20 @@ class Engine:
                     self.listen_slot(video, slot, audio, choose_model(settings["asr_model"], lead))
             except Exception as error:
                 video = self.store.video(video_id)
-                if membership_required(error):
+                if restriction(error):
                     return True
                 if not video or (video["source"] and not video["source"].startswith(("asr", "live"))):
                     continue  # subtitles arrived meanwhile, and the sound was no longer needed
                 key = (video_id, "asr", slot)
                 self._tries[key] = self._tries.get(key, 0) + 1
-                if self._tries[key] >= MAX_TRIES:
+                gave_up = self._tries[key] >= MAX_TRIES
+                if gave_up:
+                    self._gave_up[key] = time.monotonic()
                     self._clear_audio(video_id)
-                self._say(video_id, "asr", f"音声認識のエラー: {error}")
+                message = user_message(error, "音声認識", then="")
+                if (gave_up or self._sound_rests(video_id)) and not getattr(error, "final", False):
+                    message += again_at()
+                self._say(video_id, "asr", message, problem=True)
             return True
         return False
 
@@ -738,11 +838,14 @@ class Engine:
             lock = self._sound_locks.setdefault(video_id, threading.Lock())
             epoch = self._epoch.get(video_id, 0)
         with lock:  # recognition and speakers may want the same file at the same time
+            if self._sound_rests(video_id):
+                raise self._refused[video_id][1]
             try:
                 return download_audio(video_id, data_dir() / "audio", progress)
             except YouTubeError as error:
-                if membership_required(error):
-                    self._require_tab(video_id, epoch)
+                if reason := restriction(error):
+                    self._require_tab(video_id, epoch, reason)
+                self._refused[video_id] = (time.monotonic(), error)
                 raise
 
     # ---- speakers --------------------------------------------------------------------
@@ -805,7 +908,7 @@ class Engine:
                 continue
             slot = self.next_voice_slot(video, view, settings)
             key = (video_id, "voice", slot)
-            if slot is None or self._tries.get(key, 0) >= MAX_TRIES:
+            if slot is None or self._tries.get(key, 0) >= MAX_TRIES or self._sound_rests(video_id):
                 continue
             epoch = self._epoch.get(video_id, 0)
             try:
@@ -1193,13 +1296,13 @@ class Engine:
             )
             received = True
         except ai_module.MuseBusy as error:
-            self._say(video_id, "ai", str(error))
+            self._say(video_id, "ai", str(error), problem=True)
             return
         except AIError as error:
             for unit in batch:
                 key = (video_id, target, unit.start)
                 self._tries[key] = self._tries.get(key, 0) + 1
-            self._say(video_id, "ai", str(error))
+            self._say(video_id, "ai", str(error), problem=True)
             return
         finally:
             if not received:
@@ -1268,7 +1371,7 @@ class Engine:
                 result = self.japanese.nearby(part, previous[-1] if previous else None)
             except AIError as error:
                 self._model_retry = time.monotonic() + 60
-                self._say(video_id, "ai", str(error))
+                self._say(video_id, "ai", str(error), problem=True)
                 return
             with self._lock, self.store.transaction():
                 if epoch != self._epoch.get(video_id, 0) or not self.store.video(video_id):
@@ -1303,8 +1406,10 @@ class Engine:
                 except Exception as error:
                     if attempt + 1 == MAX_TRIES:
                         self._clear_audio(video_id)
+                        reason = user_message(error, "音声認識", then="")
                         raise RuntimeError(
-                            f"音声認識が {slot * SLOT_MS // 1000} 秒で停止しました。処理済みの区間は保存済みです ({error})"
+                            f"音声認識が {slot * SLOT_MS // 1000} 秒で停止しました。"
+                            f"処理済みの区間は保存済みです。{reason}"
                         ) from error
             say(self.status.get(video_id, {}).get("asr", ""))
             video = self.store.video(video_id)

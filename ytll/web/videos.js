@@ -102,7 +102,7 @@ export async function showHistory() {
   storage.onchange = missed.onchange = () => {
     current.storage = storage.value
     current.missed = missed.checked ? "1" : "0"
-    load(0).catch((error) => say(error.message, true))
+    load(0).catch((error) => say(ytllErrorText(error), true))
   }
   let version = 0,
     timer,
@@ -159,7 +159,7 @@ export async function showHistory() {
         rows = el("ul.videos")
         fragment.append(name ? el("section", {}, el("h2.day", {}, name), rows) : rows)
       }
-      rows.append(videoRow(video, () => load().catch((e) => say(e.message, true)), Boolean(name)))
+      rows.append(videoRow(video, () => load().catch((e) => say(ytllErrorText(e), true)), Boolean(name)))
     }
     if (!items.length) {
       fragment.append(
@@ -208,7 +208,7 @@ export async function showHistory() {
     )
       return
     load().catch((e) => {
-      if (!signal.aborted) say(e.message, true)
+      if (!signal.aborted) say(ytllErrorText(e), true)
     })
   }
   function hasQuery() {
@@ -222,7 +222,7 @@ export async function showHistory() {
       timer = setTimeout(
         () =>
           load(0).catch((e) => {
-            if (!signal.aborted) say(e.message, true)
+            if (!signal.aborted) say(ytllErrorText(e), true)
           }),
         220,
       )
@@ -230,7 +230,7 @@ export async function showHistory() {
   query.addEventListener("input", find)
   order.onchange = () => {
     current.order = order.value
-    load(0).catch((e) => say(e.message, true))
+    load(0).catch((e) => say(ytllErrorText(e), true))
   }
   signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
   window.addEventListener("focus", refresh, { signal })
@@ -276,7 +276,9 @@ function videoRow(video, removed, grouped) {
   const fact = (name, value) => [el("dt", {}, name), el("dd", {}, value)]
   const kind = SOURCES[video.source.split(":")[0]] || "字幕"
   const at = (grouped ? "" : dayName(video.last_at) + " ") + timeOf(video.last_at)
-  const status = { waiting: "取得待ち", running: "取得中", failed: "再試行が必要" }
+  const status = {
+    waiting: "取得待ち", running: "取得中", failed: "再試行が必要", tab: "再生が必要", final: "作れません",
+  }
   const watched = video.times
     ? video.watched_ms
       ? video.times + "回・" + clock(video.watched_ms)
@@ -371,7 +373,7 @@ export function videoMenu(video, removed, small = false, hasCaptions = Boolean(v
         "button.dropdown-item",
         {
           type: "button",
-          onclick: () => Promise.resolve(work()).catch((error) => say(error.message, true)),
+          onclick: () => Promise.resolve(work()).catch((error) => say(ytllErrorText(error), true)),
         },
         label,
       ),

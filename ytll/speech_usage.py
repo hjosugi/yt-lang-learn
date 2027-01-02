@@ -16,6 +16,8 @@ def cost(seconds):
 class Rejected(ValueError):
     """The service replied with an explicit error."""
 
+    user_facing = True
+
 
 @contextmanager
 def upload(store, samples, *, active=None):

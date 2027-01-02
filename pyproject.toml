@@ -1,6 +1,6 @@
 [project]
 name = "yt-lang-learn"
-version = "0.5.4"
+version = "0.5.5"
 description = "YouTube を2言語字幕で見て、フレーズを残し、復習する (ローカルサーバー + Chrome 拡張)"
 readme = "README.md"
 license = "0BSD"

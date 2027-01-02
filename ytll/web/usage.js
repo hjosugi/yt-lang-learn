@@ -232,7 +232,7 @@ export function planUsage(providers, ai, syncTranslator) {
         try {
           entry.data = await api("/api/usage", { provider: entry.name })
         } catch (error) {
-          entry.data = { error: error.message }
+          entry.data = { error: ytllErrorText(error) }
         }
         if (!signal.aborted) render()
       }))
@@ -240,7 +240,7 @@ export function planUsage(providers, ai, syncTranslator) {
       if (signal.aborted) return
       expire()
     } catch (error) {
-      results.replaceChildren(el("p.failed", {}, error.message))
+      results.replaceChildren(el("p.failed", {}, ytllErrorText(error)))
     } finally {
       pending = null
       lastCheck = Date.now()

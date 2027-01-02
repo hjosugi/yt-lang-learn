@@ -72,7 +72,7 @@ export function storage(settings, info, flag) {
       if (cancel.hidden) result.textContent = "自動保存を停止しました。"
     } catch (error) {
       box.checked = true
-      result.textContent = error.message
+      result.textContent = ytllErrorText(error)
     } finally {
       section.disabled = false
     }
@@ -129,7 +129,7 @@ export function storage(settings, info, flag) {
       try {
         await save(draft)
       } catch (error) {
-        result.textContent = error.message
+        result.textContent = ytllErrorText(error)
       }
     }, true))
   }, true)
@@ -265,7 +265,7 @@ export function saveLocations(settings, fallback, remote) {
       load(saved, changes())
       markDraft()
     } catch (error) {
-      if (section.isConnected) say(error.message, true)
+      if (section.isConnected) say(ytllErrorText(error), true)
     }
   }, onPage())
   const reset = action("元に戻す", () => {
@@ -331,7 +331,7 @@ export async function destination(kind) {
         Object.assign(settings, saved)
         describe()
       } catch (error) {
-        if (node.isConnected) say(error.message, true)
+        if (node.isConnected) say(ytllErrorText(error), true)
       }
     }
     change.onclick = () => {

@@ -161,10 +161,10 @@ def test_worker_resumes_after_restart_and_keeps_history_link(movie, monkeypatch)
     save = drive._rclone
 
     def offline(*args, **kwargs):
-        raise ValueError("offline")
+        raise ValueError("Google Drive に接続できません。")
 
     monkeypatch.setattr(drive, "_rclone", offline)
-    run_until(lambda row: row["error"] == "offline")
+    run_until(lambda row: row["error"] == "Google Drive に接続できません。")
     assert record(store)["retry_at"] == 1000 and path.is_file()
     monkeypatch.setattr(drive, "_rclone", save)
     monkeypatch.setattr(drive, "now", lambda: 1000)

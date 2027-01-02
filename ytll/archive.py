@@ -9,7 +9,8 @@ import time
 from . import localmt
 from .db import now
 from .engine import Viewing
-from .youtube import TAB_AUDIO
+from .errors import stored, tab_notice, user_message
+from .youtube import tab_restriction
 
 LIVE = ("is_live", "is_upcoming", "post_live")
 
@@ -99,9 +100,11 @@ class Archive:
     def describe(self, job, video):
         if not job or job["state"] != "failed" or not video:
             return job
+        if self.engine.is_final(video["id"]):
+            return job | {"final": True}  # pressing retry would only fail again
         # Older jobs retained only the generic ASR failure. Offer the same
         # playback route without using a title to suppress future downloads.
-        known = video["tracks"].get("members_only")
+        known = tab_restriction(video)
         legacy = video["source"] in ("", "live") and re.search(
             r"(?:\[|【|\()\s*(?:members?[- ]only|メンバー限定|メン限)\s*(?:\]|】|\))", video["title"], re.I
         )
@@ -111,7 +114,11 @@ class Archive:
             "SELECT count(*) AS n, max(start) AS last FROM units WHERE video_id=?", video["id"]
         )
         notice = f"字幕は{info['n']}区間保存済みです。" if info["n"] else ""
-        return job | {"tab_only": True, "last_caption": info["last"], "message": notice + TAB_AUDIO}
+        return job | {
+            "tab_only": True,
+            "last_caption": info["last"],
+            "message": notice + tab_notice(known or "members_only"),
+        }
 
     def active(self):
         waiting = self.store.row("SELECT COUNT(*) AS n FROM archive_jobs WHERE state='queued'")["n"]
@@ -131,6 +138,7 @@ class Archive:
             "JOIN videos v ON a.video_id=v.id WHERE a.state NOT IN ('queued','done','dismissed') "
             "ORDER BY a.state='cancelled', a.state='running' DESC, a.created DESC LIMIT 100"
         )
+        jobs = [job | {"message": stored(job["message"], "字幕の取得")} for job in jobs]
         return pending + [
             self.describe(job, self.store.video(job["video_id"])) if job["state"] == "failed" else job
             for job in jobs
@@ -198,9 +206,14 @@ class Archive:
             video = self.store.video(vid)
             if not video:
                 return True
-            if video["tracks"].get("members_only") and not self.store.media(vid):
-                self._state(job, "failed", TAB_AUDIO)
+            if (reason := tab_restriction(video)) and not self.store.media(vid):
+                self._state(job, "failed", tab_notice(reason))
                 return True
+            if not video["source"] and not video["tracks"] and (reason := self.engine.reason(video)):
+                if self.engine.is_final(vid):
+                    self._state(job, "failed", reason, failed=True)
+                    return True
+                raise RuntimeError(reason)
             if video["live"] in LIVE:
                 self._state(job, "waiting", "配信終了後に再確認します", 300)
                 return True
@@ -237,5 +250,9 @@ class Archive:
             self._state(job, "done")
         except Exception as error:
             retry = job["attempts"] < 2
-            self._state(job, "waiting" if retry else "failed", str(error)[:300], 60 if retry else 0, True)
+            message = user_message(error, "字幕の取得")
+            message += (
+                "1分ほどで自動的にもう一度試します。" if retry else "この動画を再生すると、もう一度試します。"
+            )
+            self._state(job, "waiting" if retry else "failed", message, 60 if retry else 0, True)
         return True

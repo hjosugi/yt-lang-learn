@@ -23,7 +23,7 @@ const checkServer = ytllWatchServer(async () => {
     const { retry, signal } = pendingList
     pendingList = null
     if (!signal.aborted) retry().catch((error) => {
-      if (!signal.aborted) say(error.message, true)
+      if (!signal.aborted) say(ytllErrorText(error), true)
     })
   }
   const failure = main.querySelector("[data-connection-failure]")
@@ -113,7 +113,7 @@ function action(label, work, primary = false, small = false) {
         try {
           await work(button)
         } catch (error) {
-          if (error.name !== "AbortError") say(error.message, true)
+          if (error.name !== "AbortError") say(ytllErrorText(error), true)
         } finally {
           button.disabled = button.getAttribute("aria-disabled") === "true"
         }
@@ -139,7 +139,7 @@ function switcher(label, options, current, pick) {
             try {
               await pick(key)
             } catch (error) {
-              say(error.message, true)
+              say(ytllErrorText(error), true)
             }
           },
         },
@@ -258,7 +258,8 @@ async function showExports() {
     return el("div.bar", {},
       job.tab_only ? link(watch(job.video_id, job.last_caption),
         job.last_caption ? "YouTube で " + clock(job.last_caption) + " から開く ↗" : "YouTube で開く ↗")
-        : job.mode === "captions" ? button(job.state === "failed" ? "もう一度試す" : "再開", "/retry") : null,
+        : job.mode === "captions" && !job.final
+          ? button(job.state === "failed" ? "もう一度試す" : "再開", "/retry") : null,
       button("一覧から外す", "/cancel", { dismiss: true }),
     )
   }
@@ -273,7 +274,8 @@ async function showExports() {
               "li",
               {},
               el(job.state === "failed" && !job.tab_only ? "span.failed" : "span", {},
-                job.tab_only ? "再生が必要" : job.path && job.state === "done" ? "PCへの保存完了" : STATES[job.state]),
+                job.tab_only ? "再生が必要" : job.final ? "作れません"
+                  : job.path && job.state === "done" ? "PCへの保存完了" : STATES[job.state]),
               el(
                 "div",
                 {},
@@ -499,7 +501,7 @@ async function showSettings() {
         test.textContent = "もう一度試す"
         test.className = "btn btn-outline-secondary"
       } catch (error) {
-        result.replaceChildren(el("p.failed", {}, "前回の翻訳テスト失敗　", error.message, " 設定は変更していません。"))
+        result.replaceChildren(el("p.failed", {}, "前回の翻訳テスト失敗　", ytllErrorText(error), " 設定は変更していません。"))
       } finally {
         retry.disabled = false
         translation.disabled = false
@@ -609,7 +611,7 @@ async function showSettings() {
       for (const box of boxes) box.checked = keeps(box.dataset.language)
       countSelected()
       count.classList.add("failed")
-      count.textContent += "　保存できませんでした。" + error.message
+      count.textContent += "　保存できませんでした。" + ytllErrorText(error)
     } finally {
       for (const control of controls) control.disabled = false
     }
@@ -770,9 +772,9 @@ async function showSettings() {
       if (audioField) {
         feedback.classList.add("failed")
         feedback.textContent = "保存を確認できませんでした。" +
-          (error.message === disconnected ? "接続が戻ったらもう一度設定してください。" : error.message)
+          (error.message === disconnected ? "接続が戻ったらもう一度設定してください。" : ytllErrorText(error))
         if (name === "asr_model") adjustAsr()
-      } else say(error.message, true)
+      } else say(ytllErrorText(error), true)
     } finally {
       if (translator) translation.disabled = false
       if (audioField) {
@@ -847,7 +849,7 @@ export async function open() {
       name === "exports" ? el("h1", {}, "作成状況を読み込めませんでした") : null,
       error.message === disconnected
         ? el("p", { role: "alert", "data-connection-failure": "" }, error.message)
-        : el("p.failed", {role:"alert"}, error.message),
+        : el("p.failed", {role:"alert"}, ytllErrorText(error)),
       el("div.bar", {}, action("もう一度読み込む", open))))
   } finally {
     if (!active.signal.aborted) main.removeAttribute("aria-busy")

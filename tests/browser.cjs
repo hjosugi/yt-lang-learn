@@ -919,7 +919,7 @@ async function checkClipFallback(context) {
     await page.goto(origin + "/#read/" + vid + "/9300")
     await page
       .locator("#message.failed")
-      .filter({ hasText: /音声.*503/ })
+      .filter({ hasText: /音声を読み込めませんでした/ })
       .waitFor()
     await page.locator("#message button").click()
   }

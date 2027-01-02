@@ -10,6 +10,7 @@ interface MenuElements {
   usage: HTMLAnchorElement
   recognition: HTMLDetailsElement
   capture: HTMLButtonElement
+  retry: HTMLButtonElement
   "api-choice": HTMLSelectElement
   "api-setup": HTMLDetailsElement
 }
@@ -31,7 +32,8 @@ let serverReady = false
 let busy = false
 
 function say(message: string, error = false) {
-  $("result").textContent = message
+  // A live region that is rewritten with the same words is read out again.
+  if ($("result").textContent !== message) $("result").textContent = message
   $("result").hidden = !message
   $("result").classList.toggle("error", error)
 }
@@ -98,7 +100,7 @@ $("open-side").onclick = async () => {
     await save({ list: "none" })
     window.close()
   } catch (error) {
-    say(error instanceof Error ? error.message : String(error), true)
+    say(ytllErrorText(error), true)
   }
 }
 $("open-tab").onclick = async () => {
@@ -152,6 +154,7 @@ async function refresh() {
   if (busy) return
   if (state?.videoId !== current?.videoId || capturing !== Boolean(capture?.value)) {
     say("")
+    failure = false
     override = undefined
   }
   if (state?.videoId !== current?.videoId) {
@@ -182,8 +185,14 @@ async function refresh() {
     ? "OpenAI API で音声取り込み中" : "このPCで音声取り込み中"
   $("recording").classList.toggle("active", capturing)
   if (capturing) $("api-live").hidden = !capture?.useApi || Boolean(apiError)
-  $("capture").className = capturing ? "btn btn-primary" : "btn btn-outline-secondary"
-  const messages = [capture?.status, ...Object.values(state?.status?.messages ?? {})].filter(Boolean)
+  const problem = !state?.count && !capturing ? state?.status?.problem : ""
+  const part = state?.status?.problemTab
+  // When capture is the way out, its button is the one to press.
+  $("capture").className = capturing || (problem && part && serverReady) ? "btn btn-primary" : "btn btn-outline-secondary"
+  $("retry").hidden = !(problem && state?.status?.problemRetry && serverReady)
+  // The reason has its own place above; do not repeat it among the progress notes.
+  const messages = [capture?.status, ...Object.values(state?.status?.messages ?? {})]
+    .filter((text) => text && text !== problem)
   $("progress").hidden = !messages.length
   $("status").textContent = messages.join("　")
   if (capturing && apiError) say(apiError, true)
@@ -196,9 +205,23 @@ async function refresh() {
       $("status").textContent = [notice, ...messages].join("　")
     }
   }
+  // A failed press keeps its own explanation until the next one.
+  else if (failure) return show()
+  // The section about starting the server explains this one.
+  else if (!serverReady) say("")
   else if (state?.status?.messages?.ai) say(state.status.messages.ai, true)
-  else if (!state && tab.url?.startsWith("https://www.youtube.com/")) say("ページを再読み込みしてください。")
-  else if ($("result").classList.contains("error") && !failure) say("")
+  // Without subtitles the reason belongs next to the start button, not in a closed section.
+  else if (problem) {
+    const lead = part?.match(/^(急ぐときは、|再生できる場合は、)/)?.[0] ?? ""
+    const again = Date.now() - retriedAt < 30000 ? "もう一度試しましたが、" : ""
+    say(again + (part && !$("audio").hidden
+      ? problem.replace(part, lead) + `下の「${$("capture").textContent}」を押して、動画を再生してください。`
+      : problem), true)
+  }
+  else if (!capturing && !state?.count && state?.status?.messages?.subs) say(state.status.messages.subs)
+  else if (capturing && !state?.count && capture?.status) say(capture.status)
+  else if (!state && tab.url?.startsWith("https://www.youtube.com/")) say("YouTube の動画ページを再読み込みしてください。")
+  else if ($("result").classList.contains("error")) say("")
   show()
 }
 
@@ -207,7 +230,8 @@ function showApiChoice() {
   const disconnected = !serverReady || Boolean(state?.offline)
   const choose = !disconnected && apiAvailable && !capturing && !$("audio").hidden
   $("audio-settings").hidden = capturing
-  $("api-setup").hidden = disconnected || apiAvailable || capturing || $("audio").hidden
+  $("api-setup").hidden = disconnected || apiAvailable || capturing || $("audio").hidden ||
+    Boolean(state?.status?.problem)
   if ($("api-setup").hidden) $("api-setup").open = false
   $("use-api").hidden = !choose
   $("capture").disabled = !capturing && disconnected
@@ -221,7 +245,8 @@ function showApiChoice() {
   const remote = $("api-choice").value === "openai"
   $("capture").textContent = remote ? "OpenAI に送信して開始" : "このPCで開始"
   $("api-live").hidden = !remote
-  $("recording").textContent = disconnected ? "字幕の接続待ち" : "このPCで認識"
+  $("recording").textContent = !serverReady ? "サーバー未接続のため開始できません"
+    : state?.offline ? "字幕を再接続中…" : "このPCで認識"
 }
 
 $("api-choice").onchange = () => {
@@ -231,6 +256,24 @@ $("api-choice").onchange = () => {
 
 let failure = false
 let checkConnection: (() => Promise<void>) | undefined
+let retriedAt = 0
+$("retry").onclick = async () => {
+  const id = state?.videoId
+  if (!id) return
+  $("retry").disabled = true
+  failure = false
+  try {
+    await ytllApi(`/api/videos/${id}/refresh`, {})
+    retriedAt = Date.now()
+    say("字幕をもう一度確認しています。")
+  } catch (error) {
+    failure = true
+    say(ytllErrorText(error), true)
+  } finally {
+    $("retry").disabled = false
+  }
+}
+
 $("capture").onclick = async () => {
   failure = false
   say("")
@@ -238,13 +281,16 @@ $("capture").onclick = async () => {
   $("capture").disabled = $("api-choice").disabled = true
   const stopping = capturing
   let starting = !capturing
+  let useApi = false
   try {
     const videoId = state?.videoId ?? ""
     if (!capturing && !videoId) return
-    const useApi = !$("use-api").hidden && $("api-choice").value === "openai"
+    useApi = !$("use-api").hidden && $("api-choice").value === "openai"
     $("capture").textContent = capturing ? "停止中…" : useApi ? "OpenAI への送信を準備中…" : "準備中…"
     const streamId = capturing ? "" : await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id })
     starting = false
+    // Captions made now are meant to be seen.
+    if (!stopping && (!settings.on || settings.folded)) await save({ on: true, folded: false })
     const result = capturing ? await worker("capture-stop") : await worker("capture-start", {
       streamId, videoId, useApi,
     })
@@ -253,8 +299,9 @@ $("capture").onclick = async () => {
   } catch (error) {
     failure = true
     override = "local"
-    say(starting ? "取り込みを開始できませんでした。音声は送信していません。動画のタブで拡張メニューを開き直してください。"
-      : error instanceof Error ? error.message : String(error), true)
+    // Only a paid service makes "nothing was sent" worth saying.
+    say(starting ? "取り込みを開始できませんでした。" + (useApi ? "音声は送信していません。" : "") + ytllErrorText(error)
+      : ytllErrorText(error), true)
   } finally {
     busy = false
     await refresh()

@@ -37,6 +37,15 @@
   let listeningMarks = new Set()
   let marksRequest = 0
   let notice = { text: "", until: 0 }
+  // Why there are no subtitles. Said in full once, then kept as a small button that opens it again.
+  let trouble = ""
+  let troubleRetry = false
+  let troubleTab = false
+  let troubleFinal = false
+  let retriedAt = 0
+  let toldLost = false
+  let told = ""
+  let openUntil = 0
   let ready = false // the settings were read
 
   const alive = () => {
@@ -104,7 +113,16 @@
     .unfold { display:flex; align-items:center; gap:4px; position:absolute; width:auto; padding-inline:8px;
       pointer-events:auto; transform:translateX(-50%); font:600 14px/1.4 Roboto,"Noto Sans CJK JP",sans-serif; }
     .notice { position: absolute; top: 12px; left: 12px; max-width: 70%; padding: 6px 12px; border-radius: 4px;
-      background: rgb(8 8 8 / .9); color: #fff; }
+      background: rgb(8 8 8 / .9); color: #fff; display: flex; align-items: flex-start; gap: 8px;
+      flex-wrap: wrap; justify-content: flex-end; }
+    /* On a small player the words take the whole width and the buttons drop below them. */
+    .notice { max-width: min(calc(100% - 24px), max(70%, 24em)); max-height: calc(100% - 24px);
+      overflow-y: auto; box-sizing: border-box; }
+    .notice > span { flex: 1 1 16em; min-width: 0; }
+    .notice:has(.tool:not([hidden])) { pointer-events: auto; }
+    .notice .tool { flex: none; width: 28px; height: 28px; pointer-events: auto; }
+    .notice .tool.again, .chip { width: auto; height: auto; min-height: 28px; padding: 2px 8px; font: inherit; }
+    .chip { position: absolute; top: 12px; left: 12px; pointer-events: auto; }
     [hidden] { display: none !important; }`
 
   /** Subtitles are moved by their middle and their lower edge, in percent of the player. */
@@ -206,10 +224,34 @@
     message.className = "notice"
     message.setAttribute("role", "status")
     message.hidden = true
+    const words = document.createElement("span")
+    const again = document.createElement("button")
+    again.type = "button"
+    again.className = "tool again"
+    again.textContent = "もう一度試す"
+    again.addEventListener("click", retryCaptions)
+    const dismiss = ytllIconButton("案内をたたむ", "close")
+    dismiss.className = "tool"
+    dismiss.addEventListener("click", () => {
+      openUntil = 0
+      draw()
+      ui.chip.focus()
+    })
+    message.append(words, again, dismiss)
+    const chip = document.createElement("button")
+    chip.type = "button"
+    chip.className = "tool chip"
+    chip.title = "理由と次にすることを表示"
+    chip.hidden = true
+    chip.addEventListener("click", () => {
+      openUntil = Infinity
+      notice = { text: "", until: 0 }
+      draw()
+    })
     const band = document.createElement("div")
     band.className = "band"
     band.hidden = true
-    frame.append(band, stack, unfold, message)
+    frame.append(band, stack, unfold, message, chip)
     shadow.append(style, frame)
     // Selecting text in a subtitle must not pause the video or trigger YouTube's shortcuts.
     for (const type of ["click", "dblclick", "mousedown", "pointerdown", "keydown"]) {
@@ -221,7 +263,7 @@
       seek(Number(word.dataset.start) - 80, true)
     })
     host.append(root)
-    ui = { host, root, frame, stack, tools, unfold, message, band, bookmark, label, listen, listenLabel }
+    ui = { host, root, frame, stack, tools, unfold, message, words, again, dismiss, chip, band, bookmark, label, listen, listenLabel }
     shown = ""
     return true
   }
@@ -292,7 +334,24 @@
     const now = Date.now()
     layout()
     const message = ui.message
-    message.hidden = !(notice.text && now < notice.until)
+    // The server went away and the lines loaded before it did have run out.
+    const lost = offline && video && cues.length && video.currentTime * 1000 > cues.at(-1).end
+      ? "このPCの字幕サーバーに接続できません。このPCを再起動すると自動で起動します。" : ""
+    if (lost && !toldLost) notice = { text: lost, until: now + 8000 }
+    toldLost = Boolean(lost)
+    const passing = notice.text && now < notice.until ? notice.text : ""
+    // Starting capture is what a tab notice asks for, so it steps aside while that runs.
+    const stuck = !passing && settings.on && !settings.folded && !inAd() && !(recording && troubleTab)
+      ? trouble || lost : ""
+    const lasting = stuck && now < openUntil ? stuck : ""
+    // Like YouTube's own buttons, the small one leaves the picture alone while nobody is pointing.
+    ui.chip.hidden = !stuck || Boolean(lasting) || ui.host.classList.contains("ytp-autohide")
+    const chip = offline ? "字幕サーバー停止中（直し方）"
+      : troubleRetry ? "字幕の再試行待ち（理由）"
+      : troubleTab && !troubleFinal ? "字幕なし（出し方）" : "字幕なし（理由）"
+    if (ui.chip.textContent !== chip) ui.chip.textContent = chip
+    const text = passing || lasting
+    message.hidden = !text
     const marked = listeningMarks.has((ui.pointed ?? ui.currentCue)?.start)
     const label = marked ? "聞き取り記録済" : "聞き取りに残す"
     if (ui.listenLabel.textContent !== label) {
@@ -301,7 +360,9 @@
       ui.listen.setAttribute("aria-label", ui.listen.title)
     }
     if (message.hidden) return
-    if (message.textContent !== notice.text) message.textContent = notice.text
+    if (ui.words.textContent !== text) ui.words.textContent = text
+    ui.dismiss.hidden = !lasting
+    ui.again.hidden = !lasting || !troubleRetry
     if (ui.tools.hidden) {
       message.style.top = "12px"
       return
@@ -315,7 +376,7 @@
     // very short player, the button itself shows the result of a save.
     const height = message.offsetHeight
     const top = above >= height + 8 ? Math.min(12, above - height - 4) : below + 4
-    if (top + height > rect.height && notice.onButton && ui.tools.matches(":hover, :focus-within")) {
+    if (passing && top + height > rect.height && notice.onButton && ui.tools.matches(":hover, :focus-within")) {
       message.hidden = true
     } else {
       const y = top + height <= rect.height ? top : Math.max(0, tools.bottom - rect.top + 4)
@@ -497,7 +558,36 @@
     wordClock(video.currentTime * 1000)
   }
 
-  function say(text, seconds = 4, onButton = false) {
+  /** After our own "could not ...", the server's general "the operation failed" says nothing twice. */
+  const reasonOf = (error) => ytllErrorText(error).replace(/^操作に失敗しました。/, "")
+
+  /** Say in full what is new; a repeat of the same trouble, even at another time, stays folded. */
+  function stuckOn(text, { retry = false, tab = false, final = false } = {}) {
+    // Say that the press did something, even when the answer is the same.
+    trouble = text && Date.now() - retriedAt < 30000 ? "もう一度試しましたが、" + text : text
+    troubleRetry = retry
+    troubleTab = tab
+    troubleFinal = final
+    const kind = text.replace(/\d{1,2}:\d{2}/g, "")
+    if (!text || kind === told) return
+    told = kind
+    notice = { text: "", until: 0 } // outranks progress
+    openUntil = (ui?.host.clientWidth ?? 0) < 500 ? 0 : Date.now() + 15000
+  }
+
+  async function retryCaptions() {
+    const id = videoId
+    trouble = told = ""
+    retriedAt = Date.now()
+    say("字幕をもう一度確認しています。")
+    try {
+      await ytllApi(`/api/videos/${id}/refresh`, {})
+    } catch (error) {
+      if (id === videoId) say(ytllErrorText(error))
+    }
+  }
+
+  function say(text, seconds = Math.max(4, Math.ceil(text.length / 6)), onButton = false) {
     notice = { text, until: Date.now() + seconds * 1000, onButton }
   }
 
@@ -551,6 +641,7 @@
       rev = state.rev
       live = state.video.live === "is_live"
       const previousError = status.messages?.ai
+      const previousProblem = status.problem
       const before = Object.values(status.messages ?? {}).join()
       status = {
         rev: state.rev,
@@ -562,6 +653,9 @@
         source: state.video.source,
         translating: state.translating,
         messages: state.status,
+        problem: state.problem ?? "",
+        problemTab: state.problem_tab ?? "",
+        problemRetry: state.problem_retry ?? false,
         speakers: state.speakers ?? status.speakers ?? {},
       }
       if (!state.media) lastClip = null
@@ -573,13 +667,20 @@
         regroup()
       }
       const news = Object.values(state.status)
+      const problem = state.problem ?? ""
+      stuckOn(cues.length ? "" : problem, {
+        retry: state.problem_retry, tab: Boolean(state.problem_tab), final: state.problem_final,
+      })
+      const clockless = (text) => (text ?? "").replace(/\d{1,2}:\d{2}/g, "")
       if (settings.on && settings.target && state.status.ai && state.status.ai !== previousError)
-        say("翻訳を取得できません。拡張メニューで翻訳の設定を確認してください。", 6)
-      else if (!cues.length && news.length && news.join() !== before) say(news.at(-1))
+        say("翻訳できません。拡張メニューの「翻訳を試す・変更する」を確認してください。", 8)
+      else if (problem && cues.length && clockless(problem) !== clockless(previousProblem)) say(problem)
+      else if (!problem && !cues.length && news.length && news.join() !== before) say(news.at(-1))
     } catch (error) {
       if (id !== videoId) return
       if (!readOnly && viewing && viewing === sessionAtRequest) viewing.reported = -1
-      if (!offline) say(error.message, 8)
+      if (!cues.length) stuckOn(ytllErrorText(error))
+      else if (!offline) say(ytllErrorText(error))
       offline = true
     } finally {
       reporting = false
@@ -660,7 +761,7 @@
       say(ui?.host.clientWidth < 400 ? done : done + "　" + text, 4, Boolean(pointed))
       chrome.storage.local.set({ ytllUpdated: Date.now() }).catch(() => {})
     } catch (error) {
-      say(error.message)
+      say("フレーズを保存できませんでした。" + reasonOf(error))
     }
   }
 
@@ -699,11 +800,12 @@
         marksRequest++
         listeningMarks.add(pos)
       }
-      const done = result.queued ? "復習用に端末へ一時保存しました"
-        : marked ? "今日の聞き取りに記録済みです" : "今日の聞き取りに残しました"
+      const done = result.queued ? "復習用にこのPCへ一時保存しました。後で自動で保存します"
+        : marked ? "今日の聞き取りに記録済みです"
+        : cues.length ? "今日の聞き取りに残しました" : "聞き逃しを残しました。字幕ができるまでは出題されません"
       say(ui?.host.clientWidth < 400 ? done : ytllClock(pos) + "　" + done, 4, Boolean(pointed))
     } catch (error) {
-      say(error.message)
+      say("聞き取りに残せませんでした。" + reasonOf(error))
     }
   }
 
@@ -888,6 +990,10 @@
     lastCheck = reportedPos = 0
     shown = ""
     notice = { text: "", until: 0 }
+    trouble = told = ""
+    openUntil = 0
+    retriedAt = 0
+    toldLost = false
   }
 
   // Background tabs may throttle the rendering timer for longer than the
@@ -960,7 +1066,13 @@
     advancing = moving
     lastTick = now
     updateReplay(now)
-    if (recording) sendPlayhead()
+    if (recording) {
+      sendPlayhead()
+      // The menu is usually closed while listening, so trouble with the sound shows on the video.
+      chrome.runtime.sendMessage({ to: "worker", type: "capture-state" }).then((answer) => {
+        if (recording && answer?.problem && answer.status) say(answer.status, 3)
+      }, () => {})
+    }
     // Watched time is recorded even while subtitles are hidden: the history is about videos.
     const pos = position()
     const current = groups[ytllIndexAt(groups, pos)]

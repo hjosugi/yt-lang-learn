@@ -12,21 +12,8 @@
     <label class="form-check form-switch bar"><input class="form-check-input" type="checkbox" id="on" role="switch">動画の字幕を表示</label>
     <button type="button" class="btn btn-outline-secondary" data-page="look">字幕の設定を開く</button>
   </header>
-  <div class="bar apart"><span id="server-state" role="status">接続確認中…</span>
-    <span id="method" role="status">翻訳方法を確認中…</span>
-  </div>
-  <div class="bar" id="server-help" hidden>
-    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">接続を再確認</button>
-    <details>
-      <summary>サーバーの起動方法</summary>
-      <p>このPCの端末で <code>systemctl --user start ytll.service</code> を実行します。</p>
-      <p>常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
-    </details>
-  </div>
-  <div class="bar apart" id="translation">
-    <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率・音声認識の使用量</a>
-    <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
-  </div>
+  <p id="result" role="status" hidden></p>
+  <button type="button" class="btn btn-sm btn-outline-secondary" id="retry" hidden>もう一度試す</button>
   <section id="audio" class="stack tight" aria-labelledby="audio-title" hidden>
     <div class="bar apart" id="audio-settings">
       <h2 id="audio-title">タブの音声認識</h2>
@@ -48,7 +35,24 @@
       <p>端末で <code>ytll openai-key</code> を実行し、キーを登録してメニューを開き直します。利用は従量課金です。</p>
     </details>
   </section>
-  <p id="result" role="status" hidden></p>
+  <div class="bar apart"><span id="server-state" role="status">接続確認中…</span>
+    <span id="method" role="status">翻訳方法を確認中…</span>
+  </div>
+  <div class="bar" id="server-help" hidden>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="reconnect">接続を再確認</button>
+    <details>
+      <summary>サーバーの起動方法</summary>
+      <p>このPCを再起動すると、字幕サーバーも自動で起動します。起動すると、この表示は自動で消えます。</p>
+      <details>
+        <summary>再起動しても直らないとき</summary>
+        <p>端末で <code>systemctl --user restart ytll.service</code> を実行します。常駐サービスを使っていない場合は <code>ytll serve</code> で起動します。</p>
+      </details>
+    </details>
+  </div>
+  <div class="bar apart" id="translation">
+    <a id="usage" href="http://127.0.0.1:4820/#settings/usage" target="_blank">プランの使用率・音声認識の使用量</a>
+    <a id="translate" href="http://127.0.0.1:4820/#settings/translation" target="_blank">翻訳を試す・変更する</a>
+  </div>
   <details id="recognition" hidden>
     <summary>この動画の言語・話者数　<span class="note" id="current-recognition"></span></summary>
     <div id="recognition-edit"></div>
@@ -98,6 +102,7 @@
     <a href="http://127.0.0.1:4820/#exports" target="_blank">作成状況</a>
   </nav>
 </main>
+<script src="errors.js"></script>
 <script src="shared.js"></script>
 <script src="connection.js"></script>
 <script src="recognition.js"></script>

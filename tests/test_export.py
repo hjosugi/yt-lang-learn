@@ -44,11 +44,11 @@ def test_a_section_starts_at_zero():
 
 def test_urls_and_times():
     for url in (
-        "https://youtu.be/AEX8jOiBrg0?t=1",
-        "https://www.youtube.com/watch?a=b&v=AEX8jOiBrg0",
-        "AEX8jOiBrg0",
+        "https://youtu.be/export00001?t=1",
+        "https://www.youtube.com/watch?a=b&v=export00001",
+        "export00001",
     ):
-        assert video_id_of(url) == "AEX8jOiBrg0"
+        assert video_id_of(url) == "export00001"
     assert time_in_text("lol 1:02:03 here") == 3_723_000 and time_in_text("no 12") is None
 
 

@@ -150,6 +150,8 @@
 
 リポジトリのルートで Node.js、ffmpeg、uv を使用。端末は Ryzen 3 7330U、sherpa-onnx 2.0.4、onnxruntime 1.32.0、NumPy 2.5.5。下の最初の集計は注釈だけで実行できる。音声は拡張の区切りを再現して `Engine.listen_live` に渡し、一時DBに保存された英語の単語を採点する。話者分析の条件比較は別途行う。処理中断時は同じ入力の完了分を再利用し、会議単位で再開した。処理速度の比較には用いていない。
 
+測定に使ったスクリプトは 0.5.5 で削除しました。次の手順は [v0.5.4](https://github.com/hjosugi/yt-lang-learn/tree/v0.5.4) を取り出して実行します。
+
 ```sh
 dir=$(mktemp -d)
 curl -fLsS https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip -o "$dir/ami.zip"

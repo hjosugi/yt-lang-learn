@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__, launch, muse, openai_key
 from .env import load_env
+from .errors import log, user_message
 
 UNIT = """[Unit]
 Description=yt-lang-learn (YouTube の2言語字幕と履歴)
@@ -147,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as error:
-        print(f"ytll: {error}", file=sys.stderr)
+        print(f"ytll: {user_message(error, 'コマンドの実行')}", file=sys.stderr)
         return 1
 
 
@@ -175,8 +176,9 @@ def cmd_serve(args) -> None:
     try:
         serve(args.port)
     except OSError as error:
+        log("サーバーの起動", error)
         raise RuntimeError(
-            f"ポート {args.port} を使えません。すでに動いていないか確認してください ({error})"
+            f"ポート {args.port} を使えません。すでに動いていないか確認してください。"
         ) from error
 
 

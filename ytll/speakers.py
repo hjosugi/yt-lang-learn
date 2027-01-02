@@ -21,6 +21,7 @@ from pathlib import Path
 from .ai import AIError
 from .asr import RATE
 from .db import Store, data_dir
+from .errors import log
 from .localmt import download
 
 SLOT_MS = 60_000
@@ -168,16 +169,18 @@ class Voices:
                 line = self._process.stdout.readline()
             except OSError as error:
                 self._end()
-                raise AIError(f"話者を判定できません: {error}") from error
+                log("話者の判定", error)
+                raise AIError("話者を聞き分けられませんでした。字幕はそのまま使えます。") from error
             if not line:
                 self._end()
-                raise AIError("話者を判定できません。判定用の処理が終了しました")
+                raise AIError("話者を聞き分けられませんでした。字幕はそのまま使えます。")
             self._timer = threading.Timer(IDLE, self.close)
             self._timer.daemon = True
             self._timer.start()
         answer = json.loads(line)
         if "error" in answer:
-            raise AIError(f"話者を判定できません: {answer['error']}")
+            log("話者の判定", RuntimeError(answer["error"]))
+            raise AIError("話者を聞き分けられませんでした。字幕はそのまま使えます。")
         answer["prints"] = {
             int(k): np.frombuffer(base64.b64decode(v), dtype="<f4") for k, v in answer["prints"].items()
         }

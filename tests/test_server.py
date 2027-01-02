@@ -322,10 +322,10 @@ def test_phrases_go_to_hermes_and_git(port, tmp_path, monkeypatch):
     assert (folder / "hermes.args").read_text().strip() == "send --to discord:$(id) --file -"
     assert (folder / "hermes.text").read_text().startswith("no shot\n")
     program.write_text("#!/bin/sh\necho 'hermes send: Unknown platform' >&2\nexit 1\n")
-    assert "Unknown platform" in call(port, "POST", "/api/hermes/send", {"ids": [made]})[1]["error"]
+    assert "送り先" in call(port, "POST", "/api/hermes/send", {"ids": [made]})[1]["error"]
     ssh.write_text("#!/bin/sh\necho 'No route to host' >&2\nexit 255\n")
     status, answer = call(port, "POST", "/api/hermes/send", {"ids": [made]})
-    assert status == 400 and "nixos に SSH" in answer["error"] and "No route" in answer["error"]
+    assert status == 400 and "nixos に SSH" in answer["error"] and "No route" not in answer["error"]
 
     assert call(port, "GET", "/api/connections")[1]["git"]["ready"] is False
     assert "フォルダー" in call(port, "POST", "/api/git/sync", {})[1]["error"]
@@ -673,3 +673,22 @@ def test_default_for_tab_audio_is_not_permission_to_upload(port, monkeypatch, tm
     monkeypatch.setattr("ytll.speech.registered", lambda: False)
     assert call(port, "POST", path, {key: "local"})[1][key] == "local"
     assert call(port, "GET", "/api/usage/speech")[1]["month"]["calls"] == 0
+
+
+def test_actions_that_cannot_work_for_a_restricted_video_say_why(port):
+    vid = "abcdefghijk"
+    call(port, "POST", f"/api/videos/{vid}/watch", {"pos": 0, "watched": 5, "title": "t", "duration": 60})
+    store = Store()
+    store.set_video(vid, tracks={"age": True})
+    store.close()
+    for path in ("complete", "export"):
+        status, answer = call(port, "POST", f"/api/videos/{vid}/{path}", {})
+        assert status == 400 and "年齢確認が必要な動画" in answer["error"]
+
+
+def test_a_full_transcription_of_a_video_youtube_refused_says_so(port, monkeypatch):
+    vid = "abcdefghijk"
+    call(port, "POST", f"/api/videos/{vid}/watch", {"pos": 0, "watched": 5, "title": "t", "duration": 60})
+    monkeypatch.setattr(Engine, "reason", lambda self, video: "字幕を取得できません。")
+    status, answer = call(port, "POST", f"/api/videos/{vid}/complete", {})
+    assert status == 400 and answer["error"] == "字幕を取得できません。"

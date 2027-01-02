@@ -50,6 +50,7 @@ interface PlayingTab {
   ms: number
   cues?: TimedSubtitle[]
   live: boolean
+  count?: number
   offline: boolean
   playerHeight?: number
   listBelow: boolean
@@ -57,6 +58,9 @@ interface PlayingTab {
   status: Partial<RecognitionSummary> & {
     speakers?: Record<number, string>
     messages: Record<string, string>
+    problem?: string
+    problemTab?: string
+    problemRetry?: boolean
     target?: string
     source?: string
   }
@@ -96,6 +100,6 @@ declare function ytllFontSize(settings: MenuSettings, height?: number): number
 declare function ytllNeedsAudio(state: PlayingTab | null): boolean
 declare function ytllApi(path: "/api/ping"): Promise<ServerDetails>
 declare function ytllApi(path: "/api/settings", body: Partial<ServerSettings>): Promise<ServerSettings>
-declare function ytllApi(path: `/api/videos/${string}/complete`, body: object): Promise<unknown>
+declare function ytllApi(path: `/api/videos/${string}/${"complete" | "refresh"}`, body: object): Promise<unknown>
 declare function ytllApi(path: RecognitionPath, body?: RecognitionPatch): Promise<VideoRecognition>
 declare const YtllTheme: { set: (theme: string) => void }

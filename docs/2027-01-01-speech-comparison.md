@@ -133,6 +133,8 @@ API はキーリングと通信を含み、ローカルはモデル読み込み�
 
 リポジトリのルートで実行する。公開の試験音声と認識モデルを取得する。ローカルで計算し、音声の再生や API 送信は行わない。
 
+測定に使ったスクリプトは 0.5.5 で削除しました。次の手順は [v0.5.4](https://github.com/hjosugi/yt-lang-learn/tree/v0.5.4) を取り出して実行します。
+
 ```sh
 dir=$(mktemp -d)
 for locale in en_us ja_jp; do
@@ -146,4 +148,4 @@ uv run --frozen python scripts/check_speech.py "$dir" base --extra
 uv run --frozen python scripts/check_speech.py "$dir" sensevoice --extra
 ```
 
-[比較スクリプト](../scripts/check_speech.py) は上の「録音別の内訳」のファイル名を使う。最初の4条件、伴奏だけの誤出力と、別の20本での追試（`--extra`）を再測定できる。予備試験の GTCRN とアプリの最大常駐メモリは別測定。
+[比較スクリプト](https://github.com/hjosugi/yt-lang-learn/blob/v0.5.4/scripts/check_speech.py) は上の「録音別の内訳」のファイル名を使う。最初の4条件、伴奏だけの誤出力と、別の20本での追試（`--extra`）を再測定できる。予備試験の GTCRN とアプリの最大常駐メモリは別測定。

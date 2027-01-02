@@ -9,6 +9,7 @@ from pathlib import Path
 from ytcli.download.client import base_options, ensure_ca_bundle
 from ytcli.subtitles.languages import best_match
 
+from .errors import AGAIN, RESTRICTIONS, UNKNOWN, YOUTUBE, log, restriction_in, tab_notice
 from .text import Unit, base_lang, lines_to_units, mark_turns, parse_json3, to_units
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -16,20 +17,40 @@ ID_IN_URL = re.compile(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]
 
 
 class YouTubeError(RuntimeError):
-    pass
+    """Its text is shown to the viewer. `final` means that waiting will not help."""
+
+    user_facing = True
+
+    def __init__(self, message: str, final: bool = False, tab: bool = False) -> None:
+        super().__init__(message)
+        self.final, self.tab = final, tab
 
 
-def membership_required(error: Exception) -> bool:
-    return isinstance(error, YouTubeError) and bool(
-        re.search(
-            r"members?[- ]only|join this channel to (?:get )?access|メンバー(?:シップ)?限定", str(error), re.I
-        )
-    )
+def restriction(error: Exception) -> str:
+    """Why only the viewer's tab can reach this video, or "" when that is not the reason."""
+    if not isinstance(error, YouTubeError):
+        return ""
+    # The reason yt-dlp gave, not our sentence about it.
+    return restriction_in(str(error.__cause__ or error))
 
 
-TAB_AUDIO = (
-    "YouTube で再生し、拡張メニューの「タブの音声認識」を開始してください。再生した部分の字幕を作れます。"
-)
+def tab_restriction(video: dict) -> str:
+    """The restriction remembered for a stored video."""
+    return next((key for key in RESTRICTIONS if video.get("tracks", {}).get(key)), "")
+
+
+def _failed(what: str, error: Exception, *, saving: bool = False) -> YouTubeError:
+    """yt-dlp speaks English and names command-line flags. That goes to the log, not the screen."""
+    detail = str(error)
+    log(what, error)
+    if reason := restriction_in(detail):
+        if saving:
+            return YouTubeError(f"{RESTRICTIONS[reason][1]}は、このアプリでは保存できません。", final=True)
+        return YouTubeError(tab_notice(reason))
+    for pattern, advice, final, tab in YOUTUBE:
+        if re.search(pattern, detail, re.I):
+            return YouTubeError(f"{what}。{advice}", final=final, tab=tab)
+    return YouTubeError(f"{what}。{AGAIN if saving else UNKNOWN}", tab=True)
 
 
 def video_id_of(value: str) -> str:
@@ -71,7 +92,7 @@ class Look:
         try:
             self.info = self._read(QUICK if self.quick else {})
         except Exception as error:
-            if thorough or membership_required(error):
+            if thorough or restriction(error):
                 raise
             self.quick = False
             self.info = self._read({})
@@ -94,7 +115,7 @@ class Look:
             return self._ydl.extract_info(watch_url(self.id), download=False, process=False)
         except Exception as error:  # yt-dlp raises many shapes of DownloadError
             self._ydl.close()
-            raise YouTubeError(f"動画の情報を読めません: {error}") from error
+            raise _failed("字幕を取得できません", error) from error
 
     def _guess_lang(self) -> str:
         """The spoken language: YouTube marks its own recognition of it with '-orig'."""
@@ -134,7 +155,7 @@ class Look:
             with self._ydl.urlopen(url) as response:
                 data = json.loads(response.read())
         except Exception as error:
-            raise YouTubeError(f"字幕を取得できません: {error}") from error
+            raise _failed("字幕を取得できません", error) from error
         words, word_level = parse_json3(data)
         words, self.last_turns = mark_turns(words)
         self.last_words = words if word_level else []
@@ -189,7 +210,7 @@ def download_audio(video_id: str, folder: Path, progress=None) -> Path:
         except Exception as error:
             if extra:
                 continue
-            raise YouTubeError(f"音声を取得できません: {error}") from error
+            raise _failed("字幕にする音声を取得できません", error) from error
         if done := next(cached_audio(video_id, folder), None):
             return done
     raise YouTubeError("音声ファイルができませんでした")
@@ -301,7 +322,7 @@ def download_video(video_id: str, folder: Path, quality: str, section=None, prog
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([watch_url(video_id)])
     except Exception as error:
-        raise YouTubeError(f"動画を取得できません: {error}") from error
+        raise _failed("動画を取得できません", error, saving=True) from error
     found = next((p for p in folder.glob("video.*") if p.suffix != ".part"), None)
     if not found:
         raise YouTubeError("動画ファイルができませんでした")

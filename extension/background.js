@@ -13,7 +13,7 @@ async function request(path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
-    return { error: "サーバーに接続できません。ytll serve を実行してください", offline: true }
+    return { error: "このPCの字幕サーバーに接続できません。このPCを再起動すると自動で起動します。", offline: true, retry: true }
   }
   if (
     response.ok &&
@@ -30,7 +30,10 @@ async function request(path, body) {
   const value = await response.json().catch(() => null)
   return response.ok && value !== null
     ? { value }
-    : { error: value?.error ?? `サーバーのエラー (${response.status})` }
+    : {
+      error: value?.error ?? "サーバーで処理できませんでした。少し待ってから、もう一度試してください。",
+      retry: response.status >= 500,
+    }
 }
 
 // Keep just the latest cumulative snapshot per viewing until the server acknowledges it.
@@ -89,6 +92,9 @@ async function api(path, body) {
   if (!result.error) {
     if (save) await acknowledge(key, seq)
     flushLibrary().catch(() => {})
+  } else if (result.retry && !result.offline && save && action[2] === "miss") {
+    // Kept above and sent again later, but the cause may need the viewer, so it is not hidden.
+    return { error: result.error.replace(/^操作に失敗しました。/, "") + "控えは残してあり、後で自動でもう一度保存します。" }
   } else if (result.offline && save && action[2] === "miss") {
     return { value: { queued: true } }
   }
@@ -124,7 +130,7 @@ async function startCapture({ streamId, tabId, videoId, useApi }) {
   const answer = await chrome.runtime.sendMessage({ to: "recorder", type: "start", streamId, videoId, tabId, session })
   if (!answer?.value) {
     await chrome.offscreen.closeDocument()
-    return answer ?? { error: "録音を開始できませんでした" }
+    return answer ?? { error: "録音を開始できませんでした。ページを再読み込みして、もう一度試してください。" }
   }
   if (session) {
     const activation = await request(`/api/videos/${videoId}/speech`, { session, start: true })

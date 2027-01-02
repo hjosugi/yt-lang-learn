@@ -380,7 +380,7 @@ export async function reader(root, video, offline, at) {
         if (!follow.checked || preferences.loop) return
         if (parent.instances && parent.occurrence + 1 < parent.instances.length)
           select(i, true, parent.occurrence + 1)
-        else step(1, true).catch((e) => say(e.message, true))
+        else step(1, true).catch((e) => say(ytllErrorText(e), true))
       },
     })
     current = { item: parent, row, scene, transport: controls }
@@ -523,18 +523,18 @@ export async function reader(root, video, offline, at) {
     timer = setTimeout(
       () =>
         searchNearScene().catch((e) => {
-          if (root.isConnected) say(e.message, true)
+          if (root.isConnected) say(ytllErrorText(e), true)
         }),
       220,
     )
   }
   search.onkeydown = (event) => {
-    if (event.key === "Enter" && !event.isComposing) searchNearScene().catch((e) => say(e.message, true))
+    if (event.key === "Enter" && !event.isComposing) searchNearScene().catch((e) => say(ytllErrorText(e), true))
   }
   position.onkeydown = (event) => {
     if (event.key === "Enter" && !event.isComposing) jump.click()
   }
-  mode.onchange = () => load({ at: current?.scene.start ?? 0 }).catch((e) => say(e.message, true))
+  mode.onchange = () => load({ at: current?.scene.start ?? 0 }).catch((e) => say(ytllErrorText(e), true))
   format.onchange = () => {
     list.dataset.language = format.value
   }
